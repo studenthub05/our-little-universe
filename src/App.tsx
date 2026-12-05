@@ -18,6 +18,7 @@ import {
   Heart,
   ImagePlus,
   LockKeyhole,
+  MapPin,
   Menu,
   Music2,
   Pause,
@@ -26,8 +27,10 @@ import {
   Plus,
   Printer,
   Search,
+  Share2,
   Sparkles,
   Stars,
+  Shuffle,
   Trash2,
   Upload,
   UnlockKeyhole,
@@ -37,6 +40,7 @@ import {
 import { FFmpeg } from '@ffmpeg/ffmpeg'
 import coreURL from '@ffmpeg/core?url'
 import wasmURL from '@ffmpeg/core/wasm?url'
+import { gps as readGps } from 'exifr'
 import JSZip from 'jszip'
 import { z } from 'zod'
 import './App.css'
@@ -95,6 +99,54 @@ type CelebrationDate = {
   date: string
 }
 
+type DailyAnswer = {
+  date: string
+  question: string
+  firstAnswer: string
+  secondAnswer: string
+}
+
+type BucketListItem = {
+  id: string
+  title: string
+  completed: boolean
+}
+
+type MoodLevel = 'joyful' | 'good' | 'calm' | 'low' | 'stressed'
+
+type MoodEntry = {
+  date: string
+  mood: MoodLevel | null
+  note: string
+}
+
+type PhotoLocation = {
+  id: string
+  latitude: number
+  longitude: number
+}
+
+type CoupleQuizQuestion = {
+  id: string
+  prompt: string
+  answer: string
+}
+
+type DatePlan = {
+  id: string
+  date: string
+  idea: string
+  notes: string
+  completed: boolean
+}
+
+type CollagePhoto = {
+  blob: Blob
+  title: string
+  caption: string
+  date: string
+}
+
 type SiteContent = {
   timeline: StoryEntry[]
   letter: string
@@ -107,7 +159,22 @@ type SiteContent = {
   surpriseTitle: string
   surpriseMessage: string
   theme: ColorTheme
+  dateIdeas: string[]
+  dailyAnswers: DailyAnswer[]
+  bucketList: BucketListItem[]
+  moodEntries: MoodEntry[]
+  quizQuestions: CoupleQuizQuestion[]
+  datePlans: DatePlan[]
+  featuredMemoryId: string | null
 }
+
+const DEFAULT_DATE_IDEAS = [
+  'Cook a new recipe together',
+  'Take a sunset walk',
+  'Make a playlist for each other',
+  'Plan a screen-free picnic',
+  'Choose a film neither of you has seen',
+]
 
 const mediaItemSchema = z.object({
   id: z.string().min(1),
@@ -142,6 +209,39 @@ const celebrationDateSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
 })
 
+const dailyAnswerSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  question: z.string(),
+  firstAnswer: z.string(),
+  secondAnswer: z.string(),
+})
+
+const bucketListItemSchema = z.object({
+  id: z.string().min(1),
+  title: z.string(),
+  completed: z.boolean(),
+})
+
+const moodEntrySchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  mood: z.enum(['joyful', 'good', 'calm', 'low', 'stressed']).nullable().default(null),
+  note: z.string(),
+})
+
+const quizQuestionSchema = z.object({
+  id: z.string().min(1),
+  prompt: z.string(),
+  answer: z.string(),
+})
+
+const datePlanSchema = z.object({
+  id: z.string().min(1),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  idea: z.string(),
+  notes: z.string(),
+  completed: z.boolean(),
+})
+
 const siteContentSchema = z.object({
   timeline: z.array(storyEntrySchema),
   letter: z.string(),
@@ -154,6 +254,13 @@ const siteContentSchema = z.object({
   surpriseTitle: z.string().default('A little surprise for you'),
   surpriseMessage: z.string().default(''),
   theme: z.enum(['space', 'rose', 'lavender', 'ocean']).default('space'),
+  dateIdeas: z.array(z.string()).default(DEFAULT_DATE_IDEAS),
+  dailyAnswers: z.array(dailyAnswerSchema).default([]),
+  bucketList: z.array(bucketListItemSchema).default([]),
+  moodEntries: z.array(moodEntrySchema).default([]),
+  quizQuestions: z.array(quizQuestionSchema).default([]),
+  datePlans: z.array(datePlanSchema).default([]),
+  featuredMemoryId: z.string().min(1).nullable().default(null),
 })
 
 const backupManifestSchema = z.object({
@@ -208,6 +315,7 @@ const NAV_ITEMS = [
   ['Our story', 'story'],
   ['Memories', 'memories'],
   ['Scrapbook', 'scrapbook'],
+  ['Together', 'together'],
   ['Our movie', 'movie'],
   ['Letters', 'letters'],
   ['Playlist', 'playlist'],
@@ -289,7 +397,39 @@ const initialContent: SiteContent = {
   surpriseTitle: 'A little surprise for you',
   surpriseMessage: '',
   theme: 'space',
+  dateIdeas: [...DEFAULT_DATE_IDEAS],
+  dailyAnswers: [],
+  bucketList: [],
+  moodEntries: [],
+  quizQuestions: [],
+  datePlans: [],
+  featuredMemoryId: null,
 }
+
+const DAILY_QUESTIONS = [
+  'What small moment from today would you like to remember?',
+  'What is something new you would like us to try together?',
+  'Which song feels like it belongs in our story right now?',
+  'What is one thing that made you smile this week?',
+  'If we had a free day together, how would you spend it?',
+  'What is a place you would love to explore with me?',
+  'What is one little tradition we could start?',
+  'What meal would you like us to cook together?',
+  'Which memory always makes you feel warm inside?',
+  'What is something you appreciate about our time together?',
+  'What would your perfect cozy evening look like?',
+  'What is a skill or hobby we could learn together?',
+  'What is one thing you hope we do this year?',
+  'Which photo in our memories deserves a story behind it?',
+]
+
+const MOOD_OPTIONS: { value: MoodLevel; label: string; emoji: string }[] = [
+  { value: 'joyful', label: 'Joyful', emoji: '😊' },
+  { value: 'good', label: 'Good', emoji: '🙂' },
+  { value: 'calm', label: 'Calm', emoji: '😌' },
+  { value: 'low', label: 'Low', emoji: '😔' },
+  { value: 'stressed', label: 'Stressed', emoji: '😣' },
+]
 
 const daysUntilAnnualDate = (date: string, from: Date) => {
   const [, month, day] = date.split('-').map(Number)
@@ -366,6 +506,164 @@ const formatDuration = (milliseconds: number) => {
 }
 
 const localDateKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+const monthDateKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+const isDateKey = (value: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00`)
+  return !Number.isNaN(date.getTime()) && localDateKey(date) === value
+}
+const yearFromDateLabel = (value: string) => isDateKey(value) ? value.slice(0, 4) : value.match(/\b(?:19|20)\d{2}\b/)?.[0] ?? ''
+
+const createLocalPhotoCollage = async (photos: CollagePhoto[], title: string, kicker: string, detail = '') => {
+  if (!photos.length) throw new Error('Choose at least one photo first.')
+  const columns = photos.length <= 2 ? photos.length : 3
+  const rows = Math.ceil(photos.length / columns)
+  const tileSize = 360
+  const captionHeight = 50
+  const cellHeight = tileSize + captionHeight
+  const margin = 36
+  const gap = 16
+  const headingHeight = 160
+  const canvas = document.createElement('canvas')
+  canvas.width = margin * 2 + columns * tileSize + (columns - 1) * gap
+  canvas.height = headingHeight + margin + rows * cellHeight + (rows - 1) * gap + margin
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('Your browser could not create the collage canvas.')
+
+  const background = context.createLinearGradient(0, 0, canvas.width, canvas.height)
+  background.addColorStop(0, '#241a25')
+  background.addColorStop(1, '#111319')
+  context.fillStyle = background
+  context.fillRect(0, 0, canvas.width, canvas.height)
+  context.textAlign = 'center'
+  context.fillStyle = '#f3b6ce'
+  context.font = '22px Georgia, serif'
+  context.fillText(kicker, canvas.width / 2, 46)
+  context.fillStyle = '#fff7fb'
+  context.font = '40px Georgia, serif'
+  context.fillText(title, canvas.width / 2, 98, canvas.width - margin * 2)
+  if (detail) {
+    context.fillStyle = 'rgba(255,247,251,.7)'
+    context.font = '16px sans-serif'
+    context.fillText(detail, canvas.width / 2, 132, canvas.width - margin * 2)
+  }
+
+  for (const [index, photo] of photos.entries()) {
+    const bitmap = await createImageBitmap(photo.blob)
+    const column = index % columns
+    const row = Math.floor(index / columns)
+    const x = margin + column * (tileSize + gap)
+    const y = headingHeight + margin + row * (cellHeight + gap)
+    const scale = Math.min(tileSize / bitmap.width, tileSize / bitmap.height)
+    const width = bitmap.width * scale
+    const height = bitmap.height * scale
+    try {
+      context.fillStyle = 'rgba(255,255,255,.08)'
+      context.fillRect(x, y, tileSize, tileSize)
+      context.drawImage(bitmap, x + (tileSize - width) / 2, y + (tileSize - height) / 2, width, height)
+      context.strokeStyle = 'rgba(243,182,206,.48)'
+      context.lineWidth = 2
+      context.strokeRect(x + 1, y + 1, tileSize - 2, tileSize - 2)
+      context.fillStyle = 'rgba(255,255,255,.06)'
+      context.fillRect(x, y + tileSize, tileSize, captionHeight)
+      context.fillStyle = '#e9dbe4'
+      context.textAlign = 'left'
+      context.font = '14px sans-serif'
+      context.fillText(photo.caption.trim() || photo.title, x + 10, y + tileSize + 21, tileSize - 20)
+      context.fillStyle = '#b89eaf'
+      context.font = '11px sans-serif'
+      const dateLabel = isDateKey(photo.date)
+        ? new Date(`${photo.date}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+        : ''
+      if (dateLabel) context.fillText(dateLabel, x + 10, y + tileSize + 39)
+    } finally {
+      bitmap.close()
+    }
+  }
+
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => blob
+      ? resolve(blob)
+      : reject(new Error('Your browser could not export the collage as a PNG.')), 'image/png')
+  })
+}
+
+const wrapCanvasLines = (context: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: number) => {
+  const lines: string[] = []
+  let line = ''
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    const candidate = line ? `${line} ${word}` : word
+    if (context.measureText(candidate).width > maxWidth && line) {
+      lines.push(line)
+      line = word
+    } else {
+      line = candidate
+    }
+  }
+  if (line) lines.push(line)
+  if (lines.length > maxLines) {
+    lines.length = maxLines
+    lines[maxLines - 1] = `${lines[maxLines - 1].replace(/[.…]+$/, '')}…`
+  }
+  return lines
+}
+
+const createMemoryCardImage = async (blob: Blob, title: string, caption: string, date: string) => {
+  const canvas = document.createElement('canvas')
+  canvas.width = 1080
+  canvas.height = 1350
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('Your browser could not create the memory card.')
+
+  const background = context.createLinearGradient(0, 0, canvas.width, canvas.height)
+  background.addColorStop(0, '#211721')
+  background.addColorStop(1, '#0b1115')
+  context.fillStyle = background
+  context.fillRect(0, 0, canvas.width, canvas.height)
+  context.textAlign = 'center'
+  context.fillStyle = '#f3b6ce'
+  context.font = '22px sans-serif'
+  context.fillText('A MOMENT IN OUR LITTLE UNIVERSE', 540, 88)
+  context.fillStyle = '#fff7fb'
+  context.font = '48px Georgia, serif'
+  const titleLines = wrapCanvasLines(context, title || 'A little memory', 900, 2)
+  titleLines.forEach((line, index) => context.fillText(line, 540, 160 + index * 58))
+
+  const photoBox = { x: 70, y: 230, width: 940, height: 700 }
+  context.fillStyle = 'rgba(255,255,255,.08)'
+  context.fillRect(photoBox.x, photoBox.y, photoBox.width, photoBox.height)
+  const bitmap = await createImageBitmap(blob)
+  try {
+    const scale = Math.min(photoBox.width / bitmap.width, photoBox.height / bitmap.height)
+    const width = bitmap.width * scale
+    const height = bitmap.height * scale
+    context.drawImage(bitmap, photoBox.x + (photoBox.width - width) / 2, photoBox.y + (photoBox.height - height) / 2, width, height)
+  } finally {
+    bitmap.close()
+  }
+  context.strokeStyle = 'rgba(243,182,206,.55)'
+  context.lineWidth = 2
+  context.strokeRect(photoBox.x + 1, photoBox.y + 1, photoBox.width - 2, photoBox.height - 2)
+
+  context.fillStyle = '#fff7fb'
+  context.font = '30px Georgia, serif'
+  wrapCanvasLines(context, caption, 880, 3).forEach((line, index) => context.fillText(line, 540, 1010 + index * 42))
+  const dateLabel = isDateKey(date)
+    ? new Date(`${date}T00:00:00`).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' })
+    : ''
+  context.fillStyle = '#f3b6ce'
+  context.font = '20px sans-serif'
+  if (dateLabel) context.fillText(dateLabel, 540, 1220)
+  context.fillStyle = 'rgba(255,247,251,.65)'
+  context.font = '16px sans-serif'
+  context.fillText('MADE WITH LOVE · KEPT ON THIS DEVICE', 540, 1290)
+
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((result) => result
+      ? resolve(result)
+      : reject(new Error('Your browser could not export the memory card as a PNG.')), 'image/png')
+  })
+}
 
 function StoryMediaPicker({
   items,
@@ -513,6 +811,35 @@ function App() {
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null)
   const [appInstalled, setAppInstalled] = useState(() => window.matchMedia('(display-mode: standalone)').matches)
   const [celebrationDraft, setCelebrationDraft] = useState({ title: '', date: '' })
+  const [dateIdeaDraft, setDateIdeaDraft] = useState('')
+  const [pickedDateIdea, setPickedDateIdea] = useState('')
+  const [bucketListDraft, setBucketListDraft] = useState('')
+  const [moodDate, setMoodDate] = useState(() => localDateKey(new Date()))
+  const [calendarMonth, setCalendarMonth] = useState(() => monthDateKey(new Date()))
+  const [selectedCalendarDate, setSelectedCalendarDate] = useState(() => localDateKey(new Date()))
+  const [quizDraft, setQuizDraft] = useState({ prompt: '', answer: '' })
+  const [activeQuizId, setActiveQuizId] = useState<string | null>(null)
+  const [quizGuess, setQuizGuess] = useState('')
+  const [quizRevealed, setQuizRevealed] = useState(false)
+  const [quizScore, setQuizScore] = useState({ correct: 0, answered: 0 })
+  const [datePlanDraft, setDatePlanDraft] = useState(() => ({ date: localDateKey(new Date()), idea: '', notes: '' }))
+  const [yearReviewYear, setYearReviewYear] = useState(() => String(new Date().getFullYear()))
+  const [yearReviewURL, setYearReviewURL] = useState<string | null>(null)
+  const [yearReviewBusy, setYearReviewBusy] = useState(false)
+  const [selectedMemoryCardId, setSelectedMemoryCardId] = useState('')
+  const [memoryCardTitle, setMemoryCardTitle] = useState('')
+  const [memoryCardCaption, setMemoryCardCaption] = useState('')
+  const [memoryCardDate, setMemoryCardDate] = useState('')
+  const [memoryCardURL, setMemoryCardURL] = useState<string | null>(null)
+  const [memoryCardBusy, setMemoryCardBusy] = useState(false)
+  const [selectedForCollage, setSelectedForCollage] = useState<string[]>([])
+  const [collageTitle, setCollageTitle] = useState('Our Little Universe')
+  const [collageURL, setCollageURL] = useState<string | null>(null)
+  const [collageBusy, setCollageBusy] = useState(false)
+  const [printingCollage, setPrintingCollage] = useState(false)
+  const [photoLocations, setPhotoLocations] = useState<PhotoLocation[]>([])
+  const [scanningPhotoLocations, setScanningPhotoLocations] = useState(false)
+  const [photoLocationStatus, setPhotoLocationStatus] = useState('')
   const [selectedForMovie, setSelectedForMovie] = useState<string[]>([])
   const [movieMusicId, setMovieMusicId] = useState('')
   const [movieDuration, setMovieDuration] = useState(30)
@@ -552,10 +879,16 @@ function App() {
   const audioRef = useRef<HTMLAudioElement>(null)
   const objectURLsRef = useRef<Record<string, string>>({})
   const movieURLRef = useRef<string | null>(null)
+  const collageURLRef = useRef<string | null>(null)
+  const yearReviewURLRef = useRef<string | null>(null)
+  const memoryCardURLRef = useRef<string | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
 
   const activeItem = media.find((item) => item.id === activeMedia)
   const galleryItems = media.filter((item) => item.kind !== 'audio')
+  const photoItems = media.filter((item): item is MediaItem & { kind: 'image' } => item.kind === 'image')
+  const featuredMemory = galleryItems.find((item) => item.id === content.featuredMemoryId)
+  const memoryCardPhoto = photoItems.find((item) => item.id === selectedMemoryCardId)
   const todayDate = localDateKey(new Date(now))
   const todayLabel = new Date(now).toLocaleDateString(undefined, { month: 'long', day: 'numeric' })
   const onThisDayMemories = galleryItems
@@ -582,6 +915,47 @@ function App() {
       : first.date.localeCompare(second.date) || first.title.localeCompare(second.title)
   })
   const albums = ['All memories', 'Favourite moments', ...new Set(galleryItems.map((item) => item.album))]
+  const availableReviewYears = [...new Set([
+    String(new Date(now).getFullYear()),
+    ...galleryItems.filter((item) => isDateKey(item.date)).map((item) => item.date.slice(0, 4)),
+  ])].sort((first, second) => second.localeCompare(first))
+  const yearReviewItems = galleryItems.filter((item) => isDateKey(item.date) && item.date.startsWith(`${yearReviewYear}-`))
+  const yearReviewPhotos = photoItems
+    .filter((item) => isDateKey(item.date) && item.date.startsWith(`${yearReviewYear}-`))
+    .sort((first, second) => Number(second.favorite) - Number(first.favorite) || second.date.localeCompare(first.date))
+    .slice(0, 9)
+  const yearReviewMilestones = content.timeline
+    .filter((entry) => yearFromDateLabel(entry.date) === yearReviewYear)
+    .sort((first, second) => first.date.localeCompare(second.date))
+  const [calendarYear, calendarMonthNumber] = calendarMonth.split('-').map(Number)
+  const firstDayOfCalendarMonth = new Date(calendarYear, calendarMonthNumber - 1, 1)
+  const calendarDaysInMonth = new Date(calendarYear, calendarMonthNumber, 0).getDate()
+  const calendarCellCount = Math.ceil((firstDayOfCalendarMonth.getDay() + calendarDaysInMonth) / 7) * 7
+  const calendarDays = Array.from({ length: calendarCellCount }, (_, index) => {
+    const day = index - firstDayOfCalendarMonth.getDay() + 1
+    return day > 0 && day <= calendarDaysInMonth
+      ? localDateKey(new Date(calendarYear, calendarMonthNumber - 1, day))
+      : null
+  })
+  const calendarMemoryCounts = new Map<string, number>()
+  galleryItems.filter((item) => isDateKey(item.date) && item.date.startsWith(`${calendarMonth}-`)).forEach((item) => {
+    calendarMemoryCounts.set(item.date, (calendarMemoryCounts.get(item.date) ?? 0) + 1)
+  })
+  const selectedCalendarMemories = galleryItems.filter((item) => item.date === selectedCalendarDate)
+  const questionDay = Math.floor(new Date(`${todayDate}T00:00:00Z`).getTime() / 86400000)
+  const questionOfDay = DAILY_QUESTIONS[questionDay % DAILY_QUESTIONS.length]
+  const todayAnswer = content.dailyAnswers.find((entry) => entry.date === todayDate)
+  const recentAnswers = [...content.dailyAnswers]
+    .filter((entry) => entry.date !== todayDate && (entry.firstAnswer.trim() || entry.secondAnswer.trim()))
+    .sort((first, second) => second.date.localeCompare(first.date))
+    .slice(0, 3)
+  const moodForDate = content.moodEntries.find((entry) => entry.date === moodDate)
+  const recentMoods = [...content.moodEntries]
+    .filter((entry) => entry.date !== moodDate && (entry.mood || entry.note.trim()))
+    .sort((first, second) => second.date.localeCompare(first.date))
+    .slice(0, 4)
+  const selectedCollageItems = photoItems.filter((item) => selectedForCollage.includes(item.id))
+  const activeQuizQuestion = content.quizQuestions.find((question) => question.id === activeQuizId)
 
   useEffect(() => {
     const onInstallPrompt = (event: Event) => {
@@ -634,6 +1008,13 @@ function App() {
           surpriseTitle: savedContent.surpriseTitle ?? initialContent.surpriseTitle,
           surpriseMessage: savedContent.surpriseMessage ?? '',
           theme: savedContent.theme ?? initialContent.theme,
+          dateIdeas: savedContent.dateIdeas ?? initialContent.dateIdeas,
+          dailyAnswers: savedContent.dailyAnswers ?? [],
+          bucketList: savedContent.bucketList ?? [],
+          moodEntries: savedContent.moodEntries ?? [],
+          quizQuestions: savedContent.quizQuestions ?? [],
+          datePlans: savedContent.datePlans ?? [],
+          featuredMemoryId: savedContent.featuredMemoryId ?? null,
         })
       }
       setMedia(savedMedia.map(({ item }) => item))
@@ -661,6 +1042,21 @@ function App() {
   useEffect(() => () => {
     Object.values(objectURLsRef.current).forEach((url) => URL.revokeObjectURL(url))
     if (movieURLRef.current) URL.revokeObjectURL(movieURLRef.current)
+    if (collageURLRef.current) URL.revokeObjectURL(collageURLRef.current)
+    if (yearReviewURLRef.current) URL.revokeObjectURL(yearReviewURLRef.current)
+    if (memoryCardURLRef.current) URL.revokeObjectURL(memoryCardURLRef.current)
+  }, [])
+
+  useEffect(() => {
+    const resetPrintMode = () => {
+      setPrintingCollage(false)
+      document.body.classList.remove('printing-collage')
+    }
+    window.addEventListener('afterprint', resetPrintMode)
+    return () => {
+      window.removeEventListener('afterprint', resetPrintMode)
+      document.body.classList.remove('printing-collage')
+    }
   }, [])
 
   useEffect(() => {
@@ -780,6 +1176,9 @@ function App() {
       if (manifest.content.scrapbookPages.some((page) => page.mediaIds.some((id) => !visualMediaIds.has(id)))) {
         throw new Error('A scrapbook page refers to media that is missing or is not a photo/video.')
       }
+      if (manifest.content.featuredMemoryId && !visualMediaIds.has(manifest.content.featuredMemoryId)) {
+        throw new Error('The featured memory is missing or is not a photo/video.')
+      }
       const entries = await Promise.all(manifest.media.map(async ({ item, path }) => {
         const zipEntry = zip.file(path)
         if (!zipEntry) throw new Error(`The backup is missing ${item.title}.`)
@@ -808,9 +1207,23 @@ function App() {
       setContent(manifest.content)
       setMedia(entries.map(({ item }) => item))
       setSelectedForMovie([])
+      setSelectedForCollage([])
+      setSelectedMemoryCardId('')
+      setPhotoLocations([])
       setActiveMedia(null)
       setMusicId(null)
       setMusicPlaying(false)
+      setActiveQuizId(null)
+      setQuizScore({ correct: 0, answered: 0 })
+      if (collageURLRef.current) URL.revokeObjectURL(collageURLRef.current)
+      if (yearReviewURLRef.current) URL.revokeObjectURL(yearReviewURLRef.current)
+      if (memoryCardURLRef.current) URL.revokeObjectURL(memoryCardURLRef.current)
+      collageURLRef.current = null
+      yearReviewURLRef.current = null
+      memoryCardURLRef.current = null
+      setCollageURL(null)
+      setYearReviewURL(null)
+      setMemoryCardURL(null)
       setBackupStatus(`Restore complete · ${entries.length} media files`)
     } catch (error) {
       setBackupStatus('')
@@ -916,6 +1329,10 @@ function App() {
       return next
     })
     setSelectedForMovie((current) => current.filter((selected) => selected !== id))
+    setSelectedForCollage((current) => current.filter((selected) => selected !== id))
+    if (selectedMemoryCardId === id) clearMemoryCardPreview()
+    setSelectedMemoryCardId((current) => current === id ? '' : current)
+    setPhotoLocations((current) => current.filter((location) => location.id !== id))
     if (musicId === id) {
       setMusicId(null)
       setMusicPlaying(false)
@@ -923,6 +1340,7 @@ function App() {
     if (activeMedia === id) setActiveMedia(null)
     setContent((current) => ({
       ...current,
+      featuredMemoryId: current.featuredMemoryId === id ? null : current.featuredMemoryId,
       timeline: current.timeline.map((entry) => ({
         ...entry,
         mediaIds: entry.mediaIds.filter((mediaId) => mediaId !== id),
@@ -1009,6 +1427,334 @@ function App() {
       }],
     }))
     setCelebrationDraft({ title: '', date: '' })
+  }
+
+  const addDateIdea = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const idea = dateIdeaDraft.trim()
+    if (!idea) return
+    setContent((current) => ({
+      ...current,
+      dateIdeas: current.dateIdeas.includes(idea) ? current.dateIdeas : [...current.dateIdeas, idea],
+    }))
+    setDateIdeaDraft('')
+  }
+
+  const pickDateIdea = () => {
+    const ideas = content.dateIdeas.map((idea) => idea.trim()).filter(Boolean)
+    const alternatives = ideas.filter((idea) => idea !== pickedDateIdea)
+    const choices = alternatives.length ? alternatives : ideas
+    setPickedDateIdea(choices[Math.floor(Math.random() * choices.length)] ?? '')
+  }
+
+  const addBucketListItem = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const title = bucketListDraft.trim()
+    if (!title) return
+    setContent((current) => ({
+      ...current,
+      bucketList: [...current.bucketList, { id: crypto.randomUUID(), title, completed: false }],
+    }))
+    setBucketListDraft('')
+  }
+
+  const addQuizQuestion = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const prompt = quizDraft.prompt.trim()
+    const answer = quizDraft.answer.trim()
+    if (!prompt || !answer) return
+    setContent((current) => ({
+      ...current,
+      quizQuestions: [...current.quizQuestions, { id: crypto.randomUUID(), prompt, answer }],
+    }))
+    setQuizDraft({ prompt: '', answer: '' })
+  }
+
+  const startQuiz = () => {
+    const available = content.quizQuestions.filter((question) => question.prompt.trim() && question.answer.trim())
+    const choices = available.filter((question) => question.id !== activeQuizId)
+    const question = (choices.length ? choices : available)[Math.floor(Math.random() * (choices.length || available.length))]
+    if (!question) return
+    setActiveQuizId(question.id)
+    setQuizGuess('')
+    setQuizRevealed(false)
+  }
+
+  const markQuizAnswer = (correct: boolean) => {
+    setQuizScore((current) => ({
+      correct: current.correct + Number(correct),
+      answered: current.answered + 1,
+    }))
+    setActiveQuizId(null)
+    setQuizGuess('')
+    setQuizRevealed(false)
+  }
+
+  const addDatePlan = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const idea = datePlanDraft.idea.trim()
+    if (!idea || !isDateKey(datePlanDraft.date)) return
+    setContent((current) => ({
+      ...current,
+      datePlans: [...current.datePlans, {
+        id: crypto.randomUUID(),
+        date: datePlanDraft.date,
+        idea,
+        notes: datePlanDraft.notes.trim(),
+        completed: false,
+      }],
+    }))
+    setDatePlanDraft({ date: todayDate, idea: '', notes: '' })
+  }
+
+  const changeCalendarMonth = (amount: number) => {
+    const [year, month] = calendarMonth.split('-').map(Number)
+    const nextMonth = monthDateKey(new Date(year, month - 1 + amount, 1))
+    setCalendarMonth(nextMonth)
+    setSelectedCalendarDate(`${nextMonth}-01`)
+  }
+
+  const clearYearReview = () => {
+    if (yearReviewURLRef.current) URL.revokeObjectURL(yearReviewURLRef.current)
+    yearReviewURLRef.current = null
+    setYearReviewURL(null)
+  }
+
+  const clearMemoryCardPreview = () => {
+    if (memoryCardURLRef.current) URL.revokeObjectURL(memoryCardURLRef.current)
+    memoryCardURLRef.current = null
+    setMemoryCardURL(null)
+  }
+
+  const clearCollagePreview = () => {
+    if (collageURLRef.current) URL.revokeObjectURL(collageURLRef.current)
+    collageURLRef.current = null
+    setCollageURL(null)
+  }
+
+  const toggleFeaturedMemory = (id: string) => {
+    setContent((current) => ({
+      ...current,
+      featuredMemoryId: current.featuredMemoryId === id ? null : id,
+    }))
+  }
+
+  const generateYearReview = async () => {
+    if (!yearReviewPhotos.length) return
+    setYearReviewBusy(true)
+    setErrorMessage('')
+    try {
+      const db = await dbPromise
+      const photos: CollagePhoto[] = []
+      for (const item of yearReviewPhotos) {
+        const stored = await db.get('media', item.id)
+        if (!stored) throw new Error(`Could not read ${item.title} from local storage.`)
+        photos.push({
+          blob: stored.blob,
+          title: item.title,
+          caption: item.caption,
+          date: item.date,
+        })
+      }
+      const poster = await createLocalPhotoCollage(
+        photos,
+        `${yearReviewYear} · Our Year Together`,
+        'YEAR IN REVIEW',
+        `${yearReviewItems.length} memories · up to ${yearReviewPhotos.length} photos in this recap`,
+      )
+      if (yearReviewURLRef.current) URL.revokeObjectURL(yearReviewURLRef.current)
+      const url = URL.createObjectURL(poster)
+      yearReviewURLRef.current = url
+      setYearReviewURL(url)
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? `Year recap could not be created: ${error.message}` : 'Year recap could not be created.')
+    } finally {
+      setYearReviewBusy(false)
+    }
+  }
+
+  const selectMemoryCardPhoto = (id: string) => {
+    const item = photoItems.find((photo) => photo.id === id)
+    if (!item) return
+    clearMemoryCardPreview()
+    setSelectedMemoryCardId(id)
+    setMemoryCardTitle(item.title)
+    setMemoryCardCaption(item.caption)
+    setMemoryCardDate(item.date)
+  }
+
+  const generateMemoryCard = async () => {
+    if (!memoryCardPhoto) return
+    setMemoryCardBusy(true)
+    setErrorMessage('')
+    try {
+      const stored = await (await dbPromise).get('media', memoryCardPhoto.id)
+      if (!stored) throw new Error(`Could not read ${memoryCardPhoto.title} from local storage.`)
+      const blob = await createMemoryCardImage(stored.blob, memoryCardTitle.trim(), memoryCardCaption.trim(), memoryCardDate)
+      if (memoryCardURLRef.current) URL.revokeObjectURL(memoryCardURLRef.current)
+      const url = URL.createObjectURL(blob)
+      memoryCardURLRef.current = url
+      setMemoryCardURL(url)
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? `Memory card could not be created: ${error.message}` : 'Memory card could not be created.')
+    } finally {
+      setMemoryCardBusy(false)
+    }
+  }
+
+  const shareMemoryCard = async () => {
+    if (!memoryCardURL) return
+    try {
+      const response = await fetch(memoryCardURL)
+      if (!response.ok) throw new Error('Could not read the generated card image.')
+      const file = new File([await response.blob()], 'our-little-universe-memory.png', { type: 'image/png' })
+      if (!navigator.share || !navigator.canShare?.({ files: [file] })) {
+        const link = document.createElement('a')
+        link.href = memoryCardURL
+        link.download = file.name
+        document.body.append(link)
+        link.click()
+        link.remove()
+        return
+      }
+      await navigator.share({
+        files: [file],
+        title: memoryCardTitle || 'A memory from Our Little Universe',
+        text: memoryCardCaption,
+      })
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      setErrorMessage(error instanceof Error ? `Memory card could not be shared: ${error.message}` : 'Memory card could not be shared.')
+    }
+  }
+
+  const updateDailyAnswer = (field: 'firstAnswer' | 'secondAnswer', value: string) => {
+    setContent((current) => {
+      const previous = current.dailyAnswers.find((entry) => entry.date === todayDate)
+      const next: DailyAnswer = {
+        date: todayDate,
+        question: previous?.question ?? questionOfDay,
+        firstAnswer: previous?.firstAnswer ?? '',
+        secondAnswer: previous?.secondAnswer ?? '',
+        [field]: value,
+      }
+      return {
+        ...current,
+        dailyAnswers: previous
+          ? current.dailyAnswers.map((entry) => entry.date === todayDate ? next : entry)
+          : [...current.dailyAnswers, next],
+      }
+    })
+  }
+
+  const updateMoodEntry = (patch: Partial<Pick<MoodEntry, 'mood' | 'note'>>) => {
+    setContent((current) => {
+      const previous = current.moodEntries.find((entry) => entry.date === moodDate)
+      const next: MoodEntry = {
+        date: moodDate,
+        mood: previous?.mood ?? null,
+        note: previous?.note ?? '',
+        ...patch,
+      }
+      return {
+        ...current,
+        moodEntries: previous
+          ? current.moodEntries.map((entry) => entry.date === moodDate ? next : entry)
+          : [...current.moodEntries, next],
+      }
+    })
+  }
+
+  const toggleCollagePhoto = (id: string) => {
+    clearCollagePreview()
+    setSelectedForCollage((current) => current.includes(id)
+      ? current.filter((selected) => selected !== id)
+      : current.length < 9 ? [...current, id] : current)
+  }
+
+  const generateCollage = async () => {
+    if (!selectedCollageItems.length) return
+    setCollageBusy(true)
+    setErrorMessage('')
+    try {
+      const db = await dbPromise
+      const photos: CollagePhoto[] = []
+      for (const item of selectedCollageItems) {
+        const stored = await db.get('media', item.id)
+        if (!stored) throw new Error(`Could not read ${item.title} from local storage.`)
+        photos.push({
+          blob: stored.blob,
+          title: item.title,
+          caption: item.caption,
+          date: item.date,
+        })
+      }
+      const blob = await createLocalPhotoCollage(photos, collageTitle.trim() || 'Our Little Universe', 'OUR LITTLE UNIVERSE')
+      if (collageURLRef.current) URL.revokeObjectURL(collageURLRef.current)
+      const url = URL.createObjectURL(blob)
+      collageURLRef.current = url
+      setCollageURL(url)
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? `Collage could not be created: ${error.message}` : 'Collage could not be created.')
+    } finally {
+      setCollageBusy(false)
+    }
+  }
+
+  const printCollage = () => {
+    if (!collageURL) return
+    setPrintingCollage(true)
+    document.body.classList.add('printing-collage')
+    window.setTimeout(() => window.print(), 80)
+  }
+
+  const scanPhotoLocations = async () => {
+    setErrorMessage('')
+    setPhotoLocations([])
+    if (!photoItems.length) {
+      setPhotoLocationStatus('Add photos to Memories before scanning for GPS data.')
+      return
+    }
+    setScanningPhotoLocations(true)
+    setPhotoLocationStatus(`Scanning ${photoItems.length} photos on this device…`)
+    try {
+      const db = await dbPromise
+      const locations: PhotoLocation[] = []
+      let unreadable = 0
+      for (const [index, item] of photoItems.entries()) {
+        setPhotoLocationStatus(`Checking photo ${index + 1} of ${photoItems.length} on this device…`)
+        const stored = await db.get('media', item.id)
+        if (!stored) throw new Error(`Could not read ${item.title} from local storage.`)
+        try {
+          const coordinates = await readGps(stored.blob)
+          if (
+            coordinates
+            && Number.isFinite(coordinates.latitude)
+            && Number.isFinite(coordinates.longitude)
+            && Math.abs(coordinates.latitude) <= 90
+            && Math.abs(coordinates.longitude) <= 180
+          ) {
+            locations.push({
+              id: item.id,
+              latitude: coordinates.latitude,
+              longitude: coordinates.longitude,
+            })
+          }
+        } catch {
+          unreadable += 1
+        }
+      }
+      setPhotoLocations(locations)
+      const result = locations.length
+        ? `${locations.length} photo${locations.length === 1 ? '' : 's'} contain GPS coordinates.`
+        : 'No GPS coordinates were found in these photos.'
+      setPhotoLocationStatus(unreadable ? `${result} ${unreadable} photo${unreadable === 1 ? '' : 's'} could not be read.` : result)
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? `Photo scan failed: ${error.message}` : 'Photo scan failed.')
+      setPhotoLocationStatus('')
+    } finally {
+      setScanningPhotoLocations(false)
+    }
   }
 
   const toggleVoiceRecording = async () => {
@@ -1339,6 +2085,23 @@ function App() {
           <span className="hero-coordinate">A SMALL PLACE IN THE UNIVERSE · 2026</span>
         </section>
 
+        {featuredMemory && <section className="section featured-memory-section" id="featured-memory">
+          <div className="featured-memory-card">
+            <button className="featured-memory-visual" onClick={() => setActiveMedia(featuredMemory.id)} aria-label={`View featured memory ${featuredMemory.title}`}>
+              {featuredMemory.kind === 'image'
+                ? <img src={objectURLs[featuredMemory.id]} alt={featuredMemory.title} />
+                : <video src={objectURLs[featuredMemory.id]} muted preload="metadata" />}
+            </button>
+            <div className="featured-memory-copy">
+              <span className="kicker">A MOMENT TO KEEP CLOSE</span>
+              <h2>{featuredMemory.title}</h2>
+              <p>{featuredMemory.caption || 'One of our favourite moments, featured here.'}</p>
+              {isDateKey(featuredMemory.date) && <span className="featured-memory-date">{new Date(`${featuredMemory.date}T00:00:00`).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' })}</span>}
+              <button className="text-link" onClick={() => toggleFeaturedMemory(featuredMemory.id)}>Remove from home <X size={13} /></button>
+            </div>
+          </div>
+        </section>}
+
         <section className="section on-this-day-section" id="on-this-day">
           <div className="on-this-day-heading">
             <span className="kicker">ON THIS DAY · {todayLabel.toLocaleUpperCase()}</span>
@@ -1486,6 +2249,7 @@ function App() {
                       </div>
                       <input className="memory-caption" aria-label="Memory caption" placeholder="Caption shown in your movie…" value={item.caption} onChange={(event) => void updateMedia(item.id, { caption: event.target.value })} />
                       <div className="memory-foot"><input aria-label="Memory date" type="date" value={item.date} onChange={(event) => void updateMedia(item.id, { date: event.target.value })} /><input className="album-name" aria-label="Memory album" value={item.album} onChange={(event) => void updateMedia(item.id, { album: event.target.value || 'Random Moments' })} /></div>
+                      <button className={content.featuredMemoryId === item.id ? 'featured-memory-toggle selected' : 'featured-memory-toggle'} aria-pressed={content.featuredMemoryId === item.id} onClick={() => toggleFeaturedMemory(item.id)}><Stars size={13} />{content.featuredMemoryId === item.id ? 'Featured on home' : 'Feature on home'}</button>
                     </div>
                   </motion.article>
                 ))}
@@ -1548,6 +2312,260 @@ function App() {
             ...current,
             scrapbookPages: [...current.scrapbookPages, { id: crypto.randomUUID(), title: '', date: new Date().toISOString().slice(0, 10), note: '', mediaIds: [] }],
           }))}><Plus size={15} /> Add a scrapbook page</button>
+        </section>
+
+        <section className="section together-section" id="together">
+          <SectionHeading kicker="SMALL RITUALS, BIG MEMORIES" title={<>Little things, <em>together.</em></>} description="A few gentle ways to keep dreaming, checking in, and making memories." />
+          <div className="ritual-grid">
+            <article className="ritual-card">
+              <div className="ritual-card-heading"><span className="ritual-icon"><Shuffle size={17} /></span><div><h3>Date idea jar</h3><p>Pick a little plan for your next time together.</p></div></div>
+              <div className="date-idea-pick" aria-live="polite">{pickedDateIdea || 'Give the jar a shake for an idea.'}</div>
+              <button className="button button-outline" disabled={!content.dateIdeas.some((idea) => idea.trim())} onClick={pickDateIdea}><Shuffle size={14} /> Pick an idea</button>
+              <form className="ritual-add-form" onSubmit={addDateIdea}>
+                <input aria-label="New date idea" placeholder="Add your own date idea…" value={dateIdeaDraft} onChange={(event) => setDateIdeaDraft(event.target.value)} />
+                <button className="icon-button" type="submit" disabled={!dateIdeaDraft.trim()} aria-label="Add date idea"><Plus size={15} /></button>
+              </form>
+              <div className="date-idea-list">
+                {content.dateIdeas.map((idea, index) => <div className="ritual-list-row" key={`${index}-${idea}`}>
+                  <input aria-label={`Edit date idea ${index + 1}`} value={idea} onChange={(event) => setContent((current) => ({
+                    ...current,
+                    dateIdeas: current.dateIdeas.map((entry, entryIndex) => entryIndex === index ? event.target.value : entry),
+                  }))} />
+                  <button className="delete-button" onClick={() => setContent((current) => ({
+                    ...current,
+                    dateIdeas: current.dateIdeas.filter((_, entryIndex) => entryIndex !== index),
+                  }))} aria-label={`Delete date idea ${idea}`}><Trash2 size={13} /></button>
+                </div>)}
+              </div>
+            </article>
+
+            <article className="ritual-card">
+              <div className="ritual-card-heading"><span className="ritual-icon"><Heart size={17} /></span><div><h3>Question of the day</h3><p>A new conversation starter each day.</p></div></div>
+              <p className="daily-question">{todayAnswer?.question ?? questionOfDay}</p>
+              <label className="ritual-field">Your answer<textarea value={todayAnswer?.firstAnswer ?? ''} maxLength={1000} placeholder="Write a little thought…" onChange={(event) => updateDailyAnswer('firstAnswer', event.target.value)} /></label>
+              <label className="ritual-field">Anii’s answer<textarea value={todayAnswer?.secondAnswer ?? ''} maxLength={1000} placeholder="Add Anii’s answer…" onChange={(event) => updateDailyAnswer('secondAnswer', event.target.value)} /></label>
+              {recentAnswers.length > 0 && <div className="ritual-history">
+                <span className="ritual-subheading">Recent answers</span>
+                {recentAnswers.map((entry) => <details className="answer-history-item" key={entry.date}>
+                  <summary>{new Date(`${entry.date}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })} · {entry.question}</summary>
+                  {entry.firstAnswer.trim() && <p><strong>You:</strong> {entry.firstAnswer}</p>}
+                  {entry.secondAnswer.trim() && <p><strong>Anii:</strong> {entry.secondAnswer}</p>}
+                </details>)}
+              </div>}
+            </article>
+
+            <article className="ritual-card">
+              <div className="ritual-card-heading"><span className="ritual-icon"><Check size={17} /></span><div><h3>Our bucket list</h3><p>Little and big things you want to do together.</p></div></div>
+              <form className="ritual-add-form" onSubmit={addBucketListItem}>
+                <input aria-label="Bucket list idea" placeholder="Something to do together…" value={bucketListDraft} onChange={(event) => setBucketListDraft(event.target.value)} />
+                <button className="icon-button" type="submit" disabled={!bucketListDraft.trim()} aria-label="Add bucket list idea"><Plus size={15} /></button>
+              </form>
+              {content.bucketList.length ? <div className="bucket-list">
+                {content.bucketList.map((item) => <div className={item.completed ? 'bucket-list-item completed' : 'bucket-list-item'} key={item.id}>
+                  <label><input type="checkbox" checked={item.completed} onChange={(event) => setContent((current) => ({
+                    ...current,
+                    bucketList: current.bucketList.map((entry) => entry.id === item.id ? { ...entry, completed: event.target.checked } : entry),
+                  }))} /><span>{item.title}</span></label>
+                  <button className="delete-button" onClick={() => setContent((current) => ({
+                    ...current,
+                    bucketList: current.bucketList.filter((entry) => entry.id !== item.id),
+                  }))} aria-label={`Delete ${item.title}`}><Trash2 size={13} /></button>
+                </div>)}
+              </div> : <p className="ritual-empty">Your list is waiting for its first adventure.</p>}
+            </article>
+
+            <article className="ritual-card">
+              <div className="ritual-card-heading"><span className="ritual-icon">☀</span><div><h3>Mood journal</h3><p>A local check-in for the day.</p></div></div>
+              <label className="ritual-field mood-date">Choose a date<input type="date" max={todayDate} value={moodDate} onChange={(event) => setMoodDate(event.target.value)} /></label>
+              <div className="mood-options" role="group" aria-label="Choose a mood">
+                {MOOD_OPTIONS.map((option) => <button className={moodForDate?.mood === option.value ? 'mood-option selected' : 'mood-option'} key={option.value} aria-pressed={moodForDate?.mood === option.value} onClick={() => updateMoodEntry({ mood: option.value })}>
+                  <span>{option.emoji}</span>{option.label}
+                </button>)}
+              </div>
+              <button className="mood-clear" disabled={!moodForDate?.mood} onClick={() => updateMoodEntry({ mood: null })}>Clear mood</button>
+              <label className="ritual-field">A note to remember<textarea value={moodForDate?.note ?? ''} maxLength={1200} placeholder="What’s on your mind?" onChange={(event) => updateMoodEntry({ note: event.target.value })} /></label>
+              {recentMoods.length > 0 && <div className="ritual-history">
+                <span className="ritual-subheading">Recent check-ins</span>
+                {recentMoods.map((entry) => <div className="mood-history-item" key={entry.date}>
+                  <strong>{new Date(`${entry.date}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</strong>
+                  <span>{MOOD_OPTIONS.find((option) => option.value === entry.mood)?.emoji ?? '✎'} {MOOD_OPTIONS.find((option) => option.value === entry.mood)?.label ?? 'Note'}</span>
+                  {entry.note && <p>{entry.note}</p>}
+                </div>)}
+              </div>}
+            </article>
+
+            <article className="ritual-card collage-card">
+              <div className="ritual-card-heading"><span className="ritual-icon"><ImagePlus size={17} /></span><div><h3>Photo collage</h3><p>Choose up to nine photos and make a PNG locally.</p></div></div>
+              <label className="ritual-field">Collage title<input value={collageTitle} maxLength={60} onChange={(event) => { clearCollagePreview(); setCollageTitle(event.target.value) }} /></label>
+              {photoItems.length ? <div className="collage-picker">
+                {photoItems.map((item) => {
+                  const selected = selectedForCollage.includes(item.id)
+                  return <button className={selected ? 'collage-photo selected' : 'collage-photo'} key={item.id} aria-pressed={selected} disabled={!selected && selectedForCollage.length >= 9} onClick={() => toggleCollagePhoto(item.id)} title={item.title}>
+                    <img src={objectURLs[item.id]} alt={item.title} />
+                    {selected && <span><Check size={13} /></span>}
+                  </button>
+                })}
+              </div> : <p className="ritual-empty">Add photos in Memories to start a collage.</p>}
+              <p className="collage-count">{selectedForCollage.length} of 9 photos selected</p>
+              <button className="button button-primary" disabled={!selectedForCollage.length || collageBusy} onClick={() => void generateCollage()}>{collageBusy ? <><span className="spinner" /> Creating…</> : <><Sparkles size={14} /> Create collage</>}</button>
+              {collageURL && <div className="collage-result">
+                <img src={collageURL} alt={`${collageTitle || 'Our Little Universe'} photo collage`} />
+                <div><a className="button button-outline" href={collageURL} download="our-little-universe-collage.png"><Download size={14} /> Download PNG</a><button className="button button-outline" onClick={printCollage}><Printer size={14} /> Print</button></div>
+              </div>}
+              <div id="collage-print-area" className={printingCollage && collageURL ? 'collage-print-area active' : 'collage-print-area'}>
+                {collageURL && <img src={collageURL} alt={`${collageTitle || 'Our Little Universe'} photo collage`} />}
+              </div>
+            </article>
+
+            <article className="ritual-card photo-map-card">
+              <div className="ritual-card-heading"><span className="ritual-icon"><MapPin size={17} /></span><div><h3>Photo map</h3><p>Look for GPS coordinates stored in photo metadata.</p></div></div>
+              <p className="photo-map-privacy">Scanning happens only when you tap below and stays on this device. Opening a map link sends that photo’s coordinates to OpenStreetMap.</p>
+              <button className="button button-outline" disabled={!contentLoaded || scanningPhotoLocations || !photoItems.length} onClick={() => void scanPhotoLocations()}>{scanningPhotoLocations ? <><span className="spinner" /> Scanning…</> : <><MapPin size={14} /> Scan local photos</>}</button>
+              {photoLocationStatus && <p className="photo-map-status" role="status">{photoLocationStatus}</p>}
+              {!!photoLocations.length && <div className="photo-location-list">
+                {photoLocations.filter((location) => photoItems.some((item) => item.id === location.id)).map((location) => {
+                  const item = photoItems.find((photo) => photo.id === location.id)
+                  if (!item) return null
+                  const latitude = location.latitude.toFixed(5)
+                  const longitude = location.longitude.toFixed(5)
+                  const mapURL = `https://www.openstreetmap.org/?mlat=${location.latitude}&mlon=${location.longitude}#map=15/${location.latitude}/${location.longitude}`
+                  return <div className="photo-location-item" key={location.id}>
+                    <div><strong>{item.title}</strong><span>{latitude}, {longitude}</span></div>
+                    <a href={mapURL} target="_blank" rel="noreferrer">Open map <ArrowRight size={12} /></a>
+                  </div>
+                })}
+              </div>}
+            </article>
+
+            <article className="ritual-card year-review-card">
+              <div className="ritual-card-heading"><span className="ritual-icon"><CalendarDays size={17} /></span><div><h3>Year in review</h3><p>A little recap of the moments saved this year.</p></div></div>
+              <label className="ritual-field">Choose a year<select value={yearReviewYear} onChange={(event) => { clearYearReview(); setYearReviewYear(event.target.value) }}>{availableReviewYears.map((year) => <option value={year} key={year}>{year}</option>)}</select></label>
+              <div className="year-review-stats">
+                <div><strong>{yearReviewItems.length}</strong><span>memories</span></div>
+                <div><strong>{yearReviewItems.filter((item) => item.favorite).length}</strong><span>favourites</span></div>
+                <div><strong>{yearReviewItems.filter((item) => item.kind === 'video').length}</strong><span>videos</span></div>
+                <div><strong>{yearReviewMilestones.length}</strong><span>chapters</span></div>
+              </div>
+              {!!yearReviewMilestones.length && <div className="year-review-milestones">
+                <span className="ritual-subheading">Timeline milestones</span>
+                {yearReviewMilestones.map((entry) => <div className="year-review-milestone" key={entry.id}><span>{entry.date}</span><strong>{entry.title}</strong></div>)}
+              </div>}
+              {yearReviewItems.length
+                ? <p className="ritual-note">{yearReviewPhotos.length ? 'The recap uses up to nine photos, favourites first.' : 'Add a photo dated this year to make a recap collage.'}</p>
+                : <p className="ritual-empty">No memories are dated {yearReviewYear} yet.</p>}
+              <button className="button button-primary" disabled={!yearReviewPhotos.length || yearReviewBusy} onClick={() => void generateYearReview()}>{yearReviewBusy ? <><span className="spinner" /> Making recap…</> : <><Sparkles size={14} /> Make recap collage</>}</button>
+              {yearReviewURL && <div className="collage-result">
+                <img src={yearReviewURL} alt={`${yearReviewYear} year-in-review collage`} />
+                <a className="button button-outline" href={yearReviewURL} download={`our-little-universe-${yearReviewYear}-recap.png`}><Download size={14} /> Download recap</a>
+              </div>}
+            </article>
+
+            <article className="ritual-card memory-calendar-card">
+              <div className="ritual-card-heading"><span className="ritual-icon"><CalendarDays size={17} /></span><div><h3>Memory calendar</h3><p>Find the moments you saved on a particular day.</p></div></div>
+              <div className="memory-calendar-header">
+                <button className="icon-button" aria-label="Previous month" onClick={() => changeCalendarMonth(-1)}><ArrowLeft size={14} /></button>
+                <strong>{new Date(`${calendarMonth}-01T00:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</strong>
+                <button className="icon-button" aria-label="Next month" onClick={() => changeCalendarMonth(1)}><ArrowRight size={14} /></button>
+              </div>
+              <div className="memory-calendar-grid memory-calendar-weekdays" aria-hidden="true">
+                {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => <span key={day}>{day}</span>)}
+              </div>
+              <div className="memory-calendar-grid">
+                {calendarDays.map((date, index) => {
+                  if (!date) return <span className="memory-calendar-blank" key={`blank-${index}`} />
+                  const memoryCount = calendarMemoryCounts.get(date) ?? 0
+                  const selected = date === selectedCalendarDate
+                  return <button className={`${selected ? 'memory-calendar-day selected' : 'memory-calendar-day'}${memoryCount ? ' has-memories' : ''}`} key={date} aria-pressed={selected} aria-label={`${new Date(`${date}T00:00:00`).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' })}${memoryCount ? `, ${memoryCount} memories` : ''}`} onClick={() => setSelectedCalendarDate(date)}>
+                    <span>{Number(date.slice(-2))}</span>{memoryCount > 0 && <small>{memoryCount}</small>}
+                  </button>
+                })}
+              </div>
+              <div className="calendar-memory-list">
+                <span className="ritual-subheading">{new Date(`${selectedCalendarDate}T00:00:00`).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' })}</span>
+                {selectedCalendarMemories.length ? selectedCalendarMemories.map((item) => <button className="calendar-memory-item" key={item.id} onClick={() => setActiveMedia(item.id)}>
+                  {item.kind === 'image' ? <img src={objectURLs[item.id]} alt="" /> : <span className="calendar-video-icon"><Film size={14} /></span>}
+                  <span>{item.title}</span><ArrowRight size={12} />
+                </button>) : <p className="ritual-empty">No photos or videos saved on this date.</p>}
+              </div>
+            </article>
+
+            <article className="ritual-card couple-quiz-card">
+              <div className="ritual-card-heading"><span className="ritual-icon"><Heart size={17} /></span><div><h3>Couple quiz</h3><p>Write your own questions, then take turns guessing.</p></div></div>
+              {activeQuizQuestion ? <div className="quiz-round">
+                <span className="ritual-subheading">Your question</span>
+                <p className="daily-question">{activeQuizQuestion.prompt}</p>
+                <label className="ritual-field">Your guess<textarea value={quizGuess} disabled={quizRevealed} maxLength={500} placeholder="What do you think the answer is?" onChange={(event) => setQuizGuess(event.target.value)} /></label>
+                {!quizRevealed ? <button className="button button-outline" disabled={!quizGuess.trim()} onClick={() => setQuizRevealed(true)}><Eye size={14} /> Reveal answer</button> : <>
+                  <div className="quiz-answer"><span className="ritual-subheading">The answer</span><p>{activeQuizQuestion.answer}</p></div>
+                  <div className="form-actions"><button className="button button-primary" onClick={() => markQuizAnswer(true)}>I got it right</button><button className="button button-outline" onClick={() => markQuizAnswer(false)}>Not this time</button></div>
+                </>}
+              </div> : <div className="quiz-start">
+                <p>{content.quizQuestions.length ? 'Ready for a random question?' : 'Add a few questions and answers before starting a round.'}</p>
+                <button className="button button-outline" disabled={!content.quizQuestions.some((question) => question.prompt.trim() && question.answer.trim())} onClick={startQuiz}><Shuffle size={14} /> Start a round</button>
+                {quizScore.answered > 0 && <span className="quiz-score">This round: {quizScore.correct} / {quizScore.answered} correct</span>}
+              </div>}
+              <form className="quiz-question-form" onSubmit={addQuizQuestion}>
+                <label className="ritual-field">Question<input value={quizDraft.prompt} maxLength={180} placeholder="What’s a memory we both love?" onChange={(event) => setQuizDraft((current) => ({ ...current, prompt: event.target.value }))} /></label>
+                <label className="ritual-field">Answer<input value={quizDraft.answer} maxLength={300} placeholder="Add the answer for the reveal" onChange={(event) => setQuizDraft((current) => ({ ...current, answer: event.target.value }))} /></label>
+                <button className="button button-outline" type="submit" disabled={!quizDraft.prompt.trim() || !quizDraft.answer.trim()}><Plus size={13} /> Add quiz question</button>
+              </form>
+              {!!content.quizQuestions.length && <div className="quiz-question-list">
+                {content.quizQuestions.map((question) => <details className="quiz-question-editor" key={question.id}>
+                  <summary>{question.prompt || 'Untitled question'}</summary>
+                  <label className="ritual-field">Edit question<input value={question.prompt} maxLength={180} onChange={(event) => setContent((current) => ({
+                    ...current,
+                    quizQuestions: current.quizQuestions.map((entry) => entry.id === question.id ? { ...entry, prompt: event.target.value } : entry),
+                  }))} /></label>
+                  <label className="ritual-field">Edit answer<input value={question.answer} maxLength={300} onChange={(event) => setContent((current) => ({
+                    ...current,
+                    quizQuestions: current.quizQuestions.map((entry) => entry.id === question.id ? { ...entry, answer: event.target.value } : entry),
+                  }))} /></label>
+                  <button className="timeline-delete-button" onClick={() => {
+                    setContent((current) => ({ ...current, quizQuestions: current.quizQuestions.filter((entry) => entry.id !== question.id) }))
+                    if (activeQuizId === question.id) setActiveQuizId(null)
+                  }}><Trash2 size={12} /> Delete question</button>
+                </details>)}
+              </div>}
+            </article>
+
+            <article className="ritual-card date-planner-card">
+              <div className="ritual-card-heading"><span className="ritual-icon"><CalendarDays size={17} /></span><div><h3>Date planner</h3><p>Turn a jar idea into a plan you can keep.</p></div></div>
+              <form className="date-plan-form" onSubmit={addDatePlan}>
+                <label className="ritual-field">Date<input aria-label="Planned date" type="date" value={datePlanDraft.date} onChange={(event) => setDatePlanDraft((current) => ({ ...current, date: event.target.value }))} required /></label>
+                <label className="ritual-field">Plan idea<input aria-label="Planned date idea" list="date-idea-options" value={datePlanDraft.idea} maxLength={140} placeholder="Choose or write an idea…" onChange={(event) => setDatePlanDraft((current) => ({ ...current, idea: event.target.value }))} required /></label>
+                <datalist id="date-idea-options">{content.dateIdeas.filter((idea) => idea.trim()).map((idea, index) => <option value={idea} key={`${index}-${idea}`} />)}</datalist>
+                <label className="ritual-field">Notes<textarea aria-label="Date plan notes" value={datePlanDraft.notes} maxLength={500} placeholder="Time, place, or little details…" onChange={(event) => setDatePlanDraft((current) => ({ ...current, notes: event.target.value }))} /></label>
+                <button className="button button-outline" type="submit" disabled={!datePlanDraft.date || !datePlanDraft.idea.trim()}><Plus size={13} /> Save plan</button>
+              </form>
+              {content.datePlans.length ? <div className="date-plan-list">
+                {[...content.datePlans].sort((first, second) => Number(first.completed) - Number(second.completed) || first.date.localeCompare(second.date)).map((plan) => <article className={plan.completed ? 'date-plan-item completed' : 'date-plan-item'} key={plan.id}>
+                  <div className="date-plan-heading"><label><input type="checkbox" checked={plan.completed} onChange={(event) => setContent((current) => ({
+                    ...current,
+                    datePlans: current.datePlans.map((entry) => entry.id === plan.id ? { ...entry, completed: event.target.checked } : entry),
+                  }))} /><span>{new Date(`${plan.date}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</span></label><button className="delete-button" aria-label={`Delete plan ${plan.idea}`} onClick={() => setContent((current) => ({ ...current, datePlans: current.datePlans.filter((entry) => entry.id !== plan.id) }))}><Trash2 size={13} /></button></div>
+                  <strong>{plan.idea}</strong>{plan.notes && <p>{plan.notes}</p>}
+                </article>)}
+              </div> : <p className="ritual-empty">No dates planned yet.</p>}
+            </article>
+
+            <article className="ritual-card share-memory-card">
+              <div className="ritual-card-heading"><span className="ritual-icon"><Share2 size={17} /></span><div><h3>Shareable memory card</h3><p>Make a download-ready image from one of your photos.</p></div></div>
+              {photoItems.length ? <div className="card-photo-picker">
+                {photoItems.map((item) => <button className={selectedMemoryCardId === item.id ? 'card-photo-choice selected' : 'card-photo-choice'} key={item.id} aria-pressed={selectedMemoryCardId === item.id} title={item.title} onClick={() => selectMemoryCardPhoto(item.id)}>
+                  <img src={objectURLs[item.id]} alt={item.title} />
+                </button>)}
+              </div> : <p className="ritual-empty">Add a photo in Memories to create a card.</p>}
+              <label className="ritual-field">Title<input value={memoryCardTitle} maxLength={70} onChange={(event) => { clearMemoryCardPreview(); setMemoryCardTitle(event.target.value) }} /></label>
+              <label className="ritual-field">Caption<textarea value={memoryCardCaption} maxLength={180} placeholder="Add a few words to your card…" onChange={(event) => { clearMemoryCardPreview(); setMemoryCardCaption(event.target.value) }} /></label>
+              <label className="ritual-field">Date<input aria-label="Memory card date" type="date" value={memoryCardDate} onChange={(event) => { clearMemoryCardPreview(); setMemoryCardDate(event.target.value) }} /></label>
+              <button className="button button-primary" disabled={!memoryCardPhoto || memoryCardBusy} onClick={() => void generateMemoryCard()}>{memoryCardBusy ? <><span className="spinner" /> Creating…</> : <><Sparkles size={14} /> Create memory card</>}</button>
+              {memoryCardURL && <div className="collage-result">
+                <img src={memoryCardURL} alt={`${memoryCardTitle || 'Memory'} shareable card`} />
+                <div><a className="button button-outline" href={memoryCardURL} download="our-little-universe-memory.png"><Download size={14} /> Download PNG</a><button className="button button-outline" onClick={() => void shareMemoryCard()}><Share2 size={14} /> Share / save</button></div>
+              </div>}
+              <p className="photo-map-privacy">The card is made on this device. Sharing opens your device’s share sheet only when you tap; otherwise the button downloads it.</p>
+            </article>
+          </div>
         </section>
 
         <section className="section movie-section" id="movie">

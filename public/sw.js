@@ -1,6 +1,6 @@
 // Bump this when publishing new app-shell assets so installed copies refresh their cache.
-const CACHE_NAME = 'our-little-universe-shell-v3'
-const STATIC_URLS = ['/', '/manifest.webmanifest', '/app-icon.svg']
+const CACHE_NAME = 'our-little-universe-shell-v6'
+const STATIC_URLS = ['/', '/manifest.webmanifest', '/app-icon.svg', '/favicon.svg']
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
@@ -39,7 +39,7 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  if (!url.pathname.startsWith('/assets/') && !url.pathname.startsWith('/manifest.') && url.pathname !== '/app-icon.svg') return
+  if (!url.pathname.startsWith('/assets/') && !url.pathname.startsWith('/manifest.') && url.pathname !== '/app-icon.svg' && url.pathname !== '/favicon.svg') return
   event.respondWith((async () => {
     const cached = await caches.match(request, { ignoreVary: true })
     if (cached) return cached
