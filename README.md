@@ -16,9 +16,15 @@ A romantic, mobile-friendly memory site for Anii. Keep photos, videos, notes, so
 | Keep memories | Make something together |
 | --- | --- |
 | Add photos, videos, and audio; organize albums, favourites, captions, and dates. | Turn selected photos and videos into an MP4 with music, captions, transitions, and title cards. |
-| Search by title, caption, date, or album; filter by album, favourites, or media type. | Build scrapbook pages with notes and photos, then print them or save as PDF. |
-| Add timeline chapters and yearly anniversary countdowns. | Save and restore local backups, including password-encrypted backups. |
+| Search by title, caption, date, or album; filter by album or media type; sort by date, title, or favourites. | Build scrapbook pages with notes and photos, then print them or save as PDF. |
+| Add timeline chapters and attach related photos or videos. Add yearly anniversary countdowns and revisit “On this day.” | Change between Space, Rose, Lavender, and Ocean color themes; save and restore local backups. |
 | Write letters, open-when notes, and a reveal-on-demand surprise. | Record voice memories and keep a personal playlist. |
+
+## Install and use offline
+
+On a production deployment served over HTTPS (or on `localhost`), use your browser's **Install app** prompt or menu to add the site to your phone or desktop. The installed app caches its application shell so the site can reopen offline. Photos, videos, and audio are not part of the service-worker cache and are not synced; they remain in this browser's IndexedDB storage, which the browser may clear.
+
+The service worker is enabled for production builds and previews, not the Vite development server.
 
 ## Get started
 

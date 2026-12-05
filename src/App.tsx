@@ -46,6 +46,13 @@ type VisualMediaItem = MediaItem & { kind: 'image' | 'video' }
 type MovieAspectRatio = 'auto' | '16:9' | '9:16' | '1:1'
 type MovieStyle = 'cinematic' | 'soft' | 'midnight' | 'minimal'
 type MovieTransition = 'crossfade' | 'cut'
+type ColorTheme = 'space' | 'rose' | 'lavender' | 'ocean'
+type GallerySort = 'newest' | 'oldest' | 'title' | 'favorites'
+
+type InstallPromptEvent = Event & {
+  prompt: () => Promise<void>
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
+}
 
 type MediaItem = {
   id: string
@@ -63,7 +70,10 @@ type StoryEntry = {
   title: string
   date: string
   description: string
+  mediaIds: string[]
 }
+
+type StoryDraft = Pick<StoryEntry, 'title' | 'date' | 'description' | 'mediaIds'>
 
 type ScrapbookPage = {
   id: string
@@ -96,6 +106,7 @@ type SiteContent = {
   celebrationDates: CelebrationDate[]
   surpriseTitle: string
   surpriseMessage: string
+  theme: ColorTheme
 }
 
 const mediaItemSchema = z.object({
@@ -114,6 +125,7 @@ const storyEntrySchema = z.object({
   title: z.string(),
   date: z.string(),
   description: z.string(),
+  mediaIds: z.array(z.string()).default([]),
 })
 
 const scrapbookPageSchema = z.object({
@@ -141,6 +153,7 @@ const siteContentSchema = z.object({
   celebrationDates: z.array(celebrationDateSchema).default([]),
   surpriseTitle: z.string().default('A little surprise for you'),
   surpriseMessage: z.string().default(''),
+  theme: z.enum(['space', 'rose', 'lavender', 'ocean']).default('space'),
 })
 
 const backupManifestSchema = z.object({
@@ -208,18 +221,21 @@ const initialContent: SiteContent = {
       date: 'A conversation on LinkedIn',
       description:
         'Some stories begin in unexpected places. Ours began with a work-related conversation on LinkedIn. It was just a conversation at first, but sometimes the most beautiful stories begin with the smallest things.',
+      mediaIds: [],
     },
     {
       id: 'special-date',
       title: 'Our special date',
       date: '25 June 2026',
       description: 'A date to give your own meaning to.',
+      mediaIds: [],
     },
     {
       id: 'relationship',
       title: 'Our relationship',
       date: '16 August 2026',
       description: 'The day our little universe officially became ours.',
+      mediaIds: [],
     },
   ],
   letter:
@@ -272,6 +288,7 @@ const initialContent: SiteContent = {
   celebrationDates: [],
   surpriseTitle: 'A little surprise for you',
   surpriseMessage: '',
+  theme: 'space',
 }
 
 const daysUntilAnnualDate = (date: string, from: Date) => {
@@ -346,6 +363,43 @@ const formatDuration = (milliseconds: number) => {
   const minutes = Math.floor((totalSeconds % 3600) / 60)
   const seconds = totalSeconds % 60
   return { days, hours, minutes, seconds }
+}
+
+const localDateKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+
+function StoryMediaPicker({
+  items,
+  objectURLs,
+  selectedIds,
+  onToggle,
+}: {
+  items: MediaItem[]
+  objectURLs: Record<string, string>
+  selectedIds: string[]
+  onToggle: (id: string) => void
+}) {
+  return (
+    <div className="story-media-picker">
+      <span>Attach photos or videos from Memories</span>
+      {items.length ? <div className="story-media-options">
+        {items.map((item) => {
+          const selected = selectedIds.includes(item.id)
+          return <button
+            type="button"
+            className={selected ? 'story-media-option selected' : 'story-media-option'}
+            key={item.id}
+            aria-pressed={selected}
+            onClick={() => onToggle(item.id)}
+            title={item.title}
+          >
+            {item.kind === 'image' ? <img src={objectURLs[item.id]} alt="" /> : <video src={objectURLs[item.id]} muted preload="metadata" />}
+            <span>{item.title}</span>
+            {selected && <Check size={13} />}
+          </button>
+        })}
+      </div> : <p className="story-media-empty">Add photos or videos in Memories first.</p>}
+    </div>
+  )
 }
 
 const createMovieCard = async (text: string, width: number, height: number, caption = false) => {
@@ -451,10 +505,13 @@ function App() {
   const [activeMedia, setActiveMedia] = useState<string | null>(null)
   const [editingStory, setEditingStory] = useState(false)
   const [editingStoryId, setEditingStoryId] = useState<string | null>(null)
-  const [storyDraft, setStoryDraft] = useState({ title: '', date: '', description: '' })
+  const [storyDraft, setStoryDraft] = useState<StoryDraft>({ title: '', date: '', description: '', mediaIds: [] })
   const [albumFilter, setAlbumFilter] = useState('All memories')
   const [mediaSearch, setMediaSearch] = useState('')
   const [mediaTypeFilter, setMediaTypeFilter] = useState<'all' | 'image' | 'video'>('all')
+  const [mediaSort, setMediaSort] = useState<GallerySort>('newest')
+  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null)
+  const [appInstalled, setAppInstalled] = useState(() => window.matchMedia('(display-mode: standalone)').matches)
   const [celebrationDraft, setCelebrationDraft] = useState({ title: '', date: '' })
   const [selectedForMovie, setSelectedForMovie] = useState<string[]>([])
   const [movieMusicId, setMovieMusicId] = useState('')
@@ -499,6 +556,12 @@ function App() {
 
   const activeItem = media.find((item) => item.id === activeMedia)
   const galleryItems = media.filter((item) => item.kind !== 'audio')
+  const todayDate = localDateKey(new Date(now))
+  const todayLabel = new Date(now).toLocaleDateString(undefined, { month: 'long', day: 'numeric' })
+  const onThisDayMemories = galleryItems
+    .filter((item) => /^\d{4}-\d{2}-\d{2}$/.test(item.date) && item.date.slice(5) === todayDate.slice(5) && item.date < todayDate)
+    .sort((first, second) => second.date.localeCompare(first.date))
+    .slice(0, 3)
   const musicItems = media.filter((item) => item.kind === 'audio' && item.album !== 'Voice Memories')
   const voiceItems = media.filter((item) => item.kind === 'audio' && item.album === 'Voice Memories')
   const normalizedSearch = mediaSearch.trim().toLocaleLowerCase()
@@ -509,8 +572,38 @@ function App() {
     const matchesSearch = !normalizedSearch
       || `${item.title} ${item.caption} ${item.album} ${item.date}`.toLocaleLowerCase().includes(normalizedSearch)
     return matchesAlbum && matchesType && matchesSearch
+  }).sort((first, second) => {
+    if (mediaSort === 'title') return first.title.localeCompare(second.title, undefined, { sensitivity: 'base' })
+    if (mediaSort === 'favorites') {
+      return Number(second.favorite) - Number(first.favorite) || second.date.localeCompare(first.date)
+    }
+    return mediaSort === 'newest'
+      ? second.date.localeCompare(first.date) || first.title.localeCompare(second.title)
+      : first.date.localeCompare(second.date) || first.title.localeCompare(second.title)
   })
   const albums = ['All memories', 'Favourite moments', ...new Set(galleryItems.map((item) => item.album))]
+
+  useEffect(() => {
+    const onInstallPrompt = (event: Event) => {
+      event.preventDefault()
+      setInstallPrompt(event as InstallPromptEvent)
+    }
+    const onInstalled = () => {
+      setAppInstalled(true)
+      setInstallPrompt(null)
+    }
+    window.addEventListener('beforeinstallprompt', onInstallPrompt)
+    window.addEventListener('appinstalled', onInstalled)
+    if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+      void navigator.serviceWorker.register('/sw.js').catch((error: unknown) => {
+        console.error('The offline app shell could not be registered.', error)
+      })
+    }
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onInstallPrompt)
+      window.removeEventListener('appinstalled', onInstalled)
+    }
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -531,11 +624,16 @@ function App() {
         setContent({
           ...initialContent,
           ...savedContent,
+          timeline: (savedContent.timeline ?? initialContent.timeline).map((entry) => ({
+            ...entry,
+            mediaIds: entry.mediaIds ?? [],
+          })),
           openWhen,
           scrapbookPages: savedContent.scrapbookPages ?? [],
           celebrationDates: savedContent.celebrationDates ?? [],
           surpriseTitle: savedContent.surpriseTitle ?? initialContent.surpriseTitle,
           surpriseMessage: savedContent.surpriseMessage ?? '',
+          theme: savedContent.theme ?? initialContent.theme,
         })
       }
       setMedia(savedMedia.map(({ item }) => item))
@@ -607,12 +705,17 @@ function App() {
         zip.file(path, blob, { binary: true, compression: 'STORE' })
         return { item, path }
       })
+      const backupContent = savedContent ?? content
       zip.file('backup.json', JSON.stringify({
         format: 'our-little-universe-backup',
         version: 1,
         content: {
           ...initialContent,
-          ...(savedContent ?? content),
+          ...backupContent,
+          timeline: backupContent.timeline.map((entry) => ({
+            ...entry,
+            mediaIds: entry.mediaIds ?? [],
+          })),
           scrapbookPages: savedContent?.scrapbookPages ?? content.scrapbookPages,
         },
         media: mediaManifest,
@@ -671,6 +774,9 @@ function App() {
         if (!zip.file(record.path)) throw new Error(`The backup is missing ${record.item.title}.`)
       }
       const visualMediaIds = new Set(manifest.media.filter(({ item }) => item.kind !== 'audio').map(({ item }) => item.id))
+      if (manifest.content.timeline.some((entry) => entry.mediaIds.some((id) => !visualMediaIds.has(id)))) {
+        throw new Error('A timeline chapter refers to media that is missing or is not a photo/video.')
+      }
       if (manifest.content.scrapbookPages.some((page) => page.mediaIds.some((id) => !visualMediaIds.has(id)))) {
         throw new Error('A scrapbook page refers to media that is missing or is not a photo/video.')
       }
@@ -817,6 +923,10 @@ function App() {
     if (activeMedia === id) setActiveMedia(null)
     setContent((current) => ({
       ...current,
+      timeline: current.timeline.map((entry) => ({
+        ...entry,
+        mediaIds: entry.mediaIds.filter((mediaId) => mediaId !== id),
+      })),
       scrapbookPages: current.scrapbookPages.map((page) => ({
         ...page,
         mediaIds: page.mediaIds.filter((mediaId) => mediaId !== id),
@@ -839,9 +949,15 @@ function App() {
     if (!storyDraft.title.trim() || !storyDraft.date.trim()) return
     setContent((current) => ({
       ...current,
-      timeline: [...current.timeline, { ...storyDraft, title: storyDraft.title.trim(), date: storyDraft.date.trim(), id: crypto.randomUUID() }],
+      timeline: [...current.timeline, {
+        ...storyDraft,
+        mediaIds: storyDraft.mediaIds.filter((id) => galleryItems.some((item) => item.id === id)),
+        title: storyDraft.title.trim(),
+        date: storyDraft.date.trim(),
+        id: crypto.randomUUID(),
+      }],
     }))
-    setStoryDraft({ title: '', date: '', description: '' })
+    setStoryDraft({ title: '', date: '', description: '', mediaIds: [] })
     setEditingStory(false)
   }
 
@@ -852,11 +968,33 @@ function App() {
       timeline: current.timeline.map((entry) => entry.id === editingStoryId ? {
         ...entry,
         ...storyDraft,
+        mediaIds: storyDraft.mediaIds.filter((id) => galleryItems.some((item) => item.id === id)),
         title: storyDraft.title.trim(),
         date: storyDraft.date.trim(),
       } : entry),
     }))
     setEditingStoryId(null)
+  }
+
+  const toggleStoryMedia = (id: string) => {
+    setStoryDraft((current) => ({
+      ...current,
+      mediaIds: current.mediaIds.includes(id)
+        ? current.mediaIds.filter((mediaId) => mediaId !== id)
+        : [...current.mediaIds, id],
+    }))
+  }
+
+  const promptInstallApp = async () => {
+    if (!installPrompt) return
+    try {
+      await installPrompt.prompt()
+      const { outcome } = await installPrompt.userChoice
+      setInstallPrompt(null)
+      if (outcome === 'accepted') setAppInstalled(true)
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? `App installation failed: ${error.message}` : 'App installation failed.')
+    }
   }
 
   const addCelebrationDate = (event: FormEvent<HTMLFormElement>) => {
@@ -1141,7 +1279,7 @@ function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-theme={content.theme}>
       <div className="star-field" aria-hidden="true" />
       <header className="topbar">
         <button className="brand" onClick={() => scrollTo('home')} aria-label="Our Little Universe home">
@@ -1201,6 +1339,33 @@ function App() {
           <span className="hero-coordinate">A SMALL PLACE IN THE UNIVERSE · 2026</span>
         </section>
 
+        <section className="section on-this-day-section" id="on-this-day">
+          <div className="on-this-day-heading">
+            <span className="kicker">ON THIS DAY · {todayLabel.toLocaleUpperCase()}</span>
+            <h2>A little memory from <em>today.</em></h2>
+            <p>Moments from earlier years, brought back by their date.</p>
+          </div>
+          {onThisDayMemories.length ? <div className="on-this-day-grid">
+            {onThisDayMemories.map((item) => (
+              <button className="on-this-day-card" key={item.id} onClick={() => setActiveMedia(item.id)} aria-label={`View ${item.title}, from ${new Date(`${item.date}T00:00:00`).toLocaleDateString()}`}>
+                <span className="on-this-day-image">
+                  {item.kind === 'image' ? <img src={objectURLs[item.id]} alt="" loading="lazy" /> : <video src={objectURLs[item.id]} muted preload="metadata" />}
+                  {item.kind === 'video' && <span className="on-this-day-play"><Play size={14} fill="currentColor" /></span>}
+                </span>
+                <span className="on-this-day-meta">
+                  <strong>{item.title}</strong>
+                  <small>{new Date(`${item.date}T00:00:00`).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}</small>
+                  {item.caption && <span>{item.caption}</span>}
+                </span>
+              </button>
+            ))}
+          </div> : <div className="on-this-day-empty">
+            <CalendarDays size={20} />
+            <p>No older memories are dated {todayLabel} yet.</p>
+            <button className="text-link" onClick={() => scrollTo('memories')}>Add or date a memory <ArrowRight size={14} /></button>
+          </div>}
+        </section>
+
         <section className="section story-section" id="story">
           <SectionHeading kicker="A FEW POINTS IN OUR ORBIT" title={<>Our story, <em>so far.</em></>} description="Every universe has a beginning. Here's a little of ours." />
           <div className="timeline">
@@ -1213,15 +1378,21 @@ function App() {
                       <input aria-label="Story title" placeholder="Memory title" value={storyDraft.title} onChange={(event) => setStoryDraft({ ...storyDraft, title: event.target.value })} />
                       <input aria-label="Story date" placeholder="Date or date label" value={storyDraft.date} onChange={(event) => setStoryDraft({ ...storyDraft, date: event.target.value })} />
                       <textarea aria-label="Story description" placeholder="A few words about this moment…" value={storyDraft.description} onChange={(event) => setStoryDraft({ ...storyDraft, description: event.target.value })} />
+                      <StoryMediaPicker items={galleryItems} objectURLs={objectURLs} selectedIds={storyDraft.mediaIds} onToggle={toggleStoryMedia} />
                       <div className="form-actions"><button className="button button-primary" disabled={!storyDraft.title.trim() || !storyDraft.date.trim()} onClick={updateStory}>Save changes</button><button className="icon-button" onClick={() => setEditingStoryId(null)} aria-label="Cancel editing"><X size={16} /></button></div>
                     </div>
                   ) : <>
                     <span className="timeline-date">{entry.date}</span>
                     <h3>{entry.title}</h3>
                     <p>{entry.description}</p>
+                    {!!entry.mediaIds.length && <div className="timeline-media-strip">
+                      {galleryItems.filter((item) => entry.mediaIds.includes(item.id)).map((item) => <button key={item.id} onClick={() => setActiveMedia(item.id)} aria-label={`View ${item.title}`}>
+                        {item.kind === 'image' ? <img src={objectURLs[item.id]} alt={item.title} /> : <video src={objectURLs[item.id]} muted preload="metadata" />}
+                      </button>)}
+                    </div>}
                     <div className="timeline-card-actions">
                       {entry.id === 'special-date' && <button className="text-link" onClick={() => scrollTo('special-date')}>Open this memory <ArrowRight size={14} /></button>}
-                      <button className="timeline-edit-button" onClick={() => { setEditingStoryId(entry.id); setEditingStory(false); setStoryDraft({ title: entry.title, date: entry.date, description: entry.description }) }}><Pencil size={12} /> Edit</button>
+                      <button className="timeline-edit-button" onClick={() => { setEditingStoryId(entry.id); setEditingStory(false); setStoryDraft({ title: entry.title, date: entry.date, description: entry.description, mediaIds: entry.mediaIds ?? [] }) }}><Pencil size={12} /> Edit</button>
                       <button className="timeline-delete-button" onClick={() => {
                         if (window.confirm(`Delete “${entry.title}” from the timeline?`)) {
                           setContent((current) => ({ ...current, timeline: current.timeline.filter((item) => item.id !== entry.id) }))
@@ -1238,9 +1409,10 @@ function App() {
                   <input aria-label="Story title" placeholder="Memory title" value={storyDraft.title} onChange={(event) => setStoryDraft({ ...storyDraft, title: event.target.value })} />
                   <input aria-label="Story date" placeholder="Date or date label" value={storyDraft.date} onChange={(event) => setStoryDraft({ ...storyDraft, date: event.target.value })} />
                   <textarea aria-label="Story description" placeholder="A few words about this moment…" value={storyDraft.description} onChange={(event) => setStoryDraft({ ...storyDraft, description: event.target.value })} />
+                  <StoryMediaPicker items={galleryItems} objectURLs={objectURLs} selectedIds={storyDraft.mediaIds} onToggle={toggleStoryMedia} />
                   <div className="form-actions"><button className="button button-primary" disabled={!storyDraft.title.trim() || !storyDraft.date.trim()} onClick={addStory}>Save memory</button><button className="icon-button" onClick={() => setEditingStory(false)} aria-label="Cancel"><X size={16} /></button></div>
                 </div>
-              ) : <button className="add-story-button" onClick={() => { setStoryDraft({ title: '', date: '', description: '' }); setEditingStory(true) }}><Plus size={15} /> Add a chapter</button>}
+              ) : <button className="add-story-button" onClick={() => { setStoryDraft({ title: '', date: '', description: '', mediaIds: [] }); setEditingStory(true) }}><Plus size={15} /> Add a chapter</button>}
             </div>
           </div>
         </section>
@@ -1292,6 +1464,10 @@ function App() {
               const value = event.target.value
               if (value === 'all' || value === 'image' || value === 'video') setMediaTypeFilter(value)
             }}><option value="all">Photos & videos</option><option value="image">Photos only</option><option value="video">Videos only</option></select></label>
+            <label className="gallery-type-filter">Sort<select aria-label="Sort photos and videos" value={mediaSort} onChange={(event) => {
+              const value = event.target.value
+              if (value === 'newest' || value === 'oldest' || value === 'title' || value === 'favorites') setMediaSort(value)
+            }}><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="title">Title A–Z</option><option value="favorites">Favourites first</option></select></label>
           </div>
           <div className="drop-zone" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); void uploadFiles(event.dataTransfer.files) }}>
             {filteredGallery.length ? (
@@ -1527,7 +1703,21 @@ function App() {
         </section>
       </main>
 
-      <footer className="site-footer"><span>Our Little Universe <i>✦</i></span><span>Private to this browser · Your memories stay on this device</span></footer>
+      <footer className="site-footer">
+        <span>Our Little Universe <i>✦</i></span>
+        <label className="theme-picker">Color theme<select aria-label="Choose a color theme" value={content.theme} onChange={(event) => {
+          const value = event.target.value
+          if (value === 'space' || value === 'rose' || value === 'lavender' || value === 'ocean') {
+            setContent((current) => ({ ...current, theme: value }))
+          }
+        }}>
+          <option value="space">Space</option><option value="rose">Rose</option><option value="lavender">Lavender</option><option value="ocean">Ocean</option>
+        </select></label>
+        {installPrompt && !appInstalled
+          ? <button className="install-app-button" onClick={() => void promptInstallApp()}><Download size={13} /> Install app</button>
+          : !appInstalled && <span className="install-hint">{import.meta.env.PROD ? 'Use your browser menu to install for offline use' : 'Offline install is available in the production build'}</span>}
+        <span>Private to this browser · Your memories stay on this device</span>
+      </footer>
 
       <AnimatePresence>
         {!entered && <motion.div className="intro-screen" initial={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.8 }}>

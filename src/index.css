@@ -21,6 +21,7 @@
   --muted: #a9a2aa;
   --dim: #777078;
   --line: rgba(240, 218, 231, .12);
+  --theme-glow: rgba(84, 49, 74, .11);
   --serif: "Cormorant Garamond", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
   --sans: Inter, "Segoe UI", sans-serif;
 }
@@ -38,3 +39,25 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   outline: 1px solid var(--pink); outline-offset: 3px;
 }
 ::selection { color: #080808; background: var(--pink); }
+
+.app-shell[data-theme="rose"] {
+  --bg: #10080d;
+  --pink: #ffabc9;
+  --lavender: #f5c2d7;
+  --line: rgba(255, 171, 201, .19);
+  --theme-glow: rgba(145, 54, 94, .2);
+}
+.app-shell[data-theme="lavender"] {
+  --bg: #0c0a12;
+  --pink: #c9b2ff;
+  --lavender: #e4d8ff;
+  --line: rgba(201, 178, 255, .19);
+  --theme-glow: rgba(91, 67, 151, .2);
+}
+.app-shell[data-theme="ocean"] {
+  --bg: #071013;
+  --pink: #8adbe3;
+  --lavender: #aab9ff;
+  --line: rgba(138, 219, 227, .19);
+  --theme-glow: rgba(39, 114, 132, .2);
+}
