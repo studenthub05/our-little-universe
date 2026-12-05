@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: our-little-universe
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGODB_URI
+        sync: false
+      - key: SYNC_USERNAME
+        sync: false
+      - key: SYNC_PASSWORD
+        sync: false
+      - key: SESSION_SECRET
+        sync: false
+      - key: APP_ALLOWED_ORIGINS
+        value: https://localhost,capacitor://localhost,https://tauri.localhost,http://tauri.localhost,tauri://localhost

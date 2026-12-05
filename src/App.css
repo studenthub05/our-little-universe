@@ -1,4 +1,4 @@
-#root { min-height: 100vh; }
+#root { min-height: 100vh; min-height: 100dvh; }
 .app-shell { position: relative; overflow: hidden; background: radial-gradient(ellipse at 50% 4%, var(--theme-glow), transparent 34%), var(--bg); }
 .star-field { position: fixed; inset: 0; z-index: 0; pointer-events: none; opacity: .42; background-image: radial-gradient(1px 1px at 12% 18%, #f5dcec 98%, transparent), radial-gradient(1px 1px at 81% 25%, #f3b6ce 98%, transparent), radial-gradient(1px 1px at 44% 11%, #c6b4ff 98%, transparent), radial-gradient(1px 1px at 91% 61%, #fff 98%, transparent), radial-gradient(1px 1px at 22% 76%, #c6b4ff 98%, transparent), radial-gradient(1px 1px at 73% 88%, #fff 98%, transparent); background-size: 270px 240px; }
 .topbar { height: 72px; position: relative; z-index: 10; display: flex; align-items: center; padding: 0 max(calc((100vw - 1200px) / 2), 5.2vw); gap: 30px; border-bottom: 1px solid rgba(255,255,255,.07); background: rgba(8,8,8,.78); backdrop-filter: blur(18px); }
@@ -112,9 +112,10 @@ h1 em, h2 em, h3 em { color: var(--pink); font-weight: 400; }
 .special-date-value { display: block; margin-top: 17px; color: var(--lavender); font-size: 10px; letter-spacing: .2em; }
 .edit-special { position: absolute; right: 18px; top: 17px; color: #aa9cb8; font-size: 18px; }
 .celebration-panel { max-width: 720px; margin: 15px auto 0; padding: 23px 26px; border: 1px solid var(--line); border-radius: 4px; background: rgba(18,17,19,.68); }
-.celebration-heading { display: flex; align-items: center; justify-content: space-between; color: #c99bb4; }
+.celebration-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #c99bb4; }
 .celebration-heading h3 { margin: 8px 0 0; color: #f0e5eb; font: 400 26px var(--serif); }
 .celebration-heading h3 em { color: var(--pink); }
+.celebration-heading .button { white-space: nowrap; }
 .celebration-list { margin-top: 12px; }
 .celebration-item { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid rgba(255,255,255,.07); }
 .celebration-item > div { display: flex; flex: 1; flex-direction: column; gap: 4px; }
@@ -167,6 +168,10 @@ h1 em, h2 em, h3 em { color: var(--pink); font-weight: 400; }
 .memory-foot input { min-width: 0; width: 50%; border: 0; background: transparent; color: #a48b9b; font-size: 9px; }
 .memory-foot input[type="date"] { color-scheme: dark; }
 .memory-foot .album-name { text-align: right; }
+.memory-voice-notes { display: grid; gap: 7px; margin-top: 9px; }
+.memory-voice-notes audio { width: 100%; height: 34px; color-scheme: dark; }
+.memory-voice-record { display: inline-flex; align-items: center; justify-self: start; gap: 6px; padding: 5px 0; border: 0; background: none; color: #c99bb4; font-size: 9px; }
+.memory-voice-record:disabled { opacity: .5; }
 .movie-options { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 10px; margin: 0 0 14px; }
 .movie-options label { display: flex; flex-direction: column; gap: 6px; color: #a99ba6; font-size: 9px; }
 .movie-options select { min-width: 0; padding: 8px; border: 1px solid rgba(255,255,255,.1); border-radius: 3px; background: #100e11; color: #ddd0d9; font-size: 10px; }
@@ -187,6 +192,8 @@ h1 em, h2 em, h3 em { color: var(--pink); font-weight: 400; }
 .empty-gallery p { margin: 0 0 18px; color: #938b93; font-size: 11px; }
 .scrapbook-section { max-width: 1150px; padding-top: 55px; }
 .scrapbook-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -25px 0 22px; color: #928993; font-size: 9px; }
+.scrapbook-toolbar > div { display: flex; flex-wrap: wrap; gap: 7px; }
+.photobook-cover { display: none; }
 .scrapbook-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 17px; }
 .scrapbook-page { min-width: 0; padding: 20px; border: 1px solid rgba(243,182,206,.16); border-radius: 4px; background: linear-gradient(145deg, rgba(28,22,27,.88), rgba(15,14,16,.9)); }
 .scrapbook-page-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; color: #a98d9f; font-size: 8px; letter-spacing: .15em; }
@@ -304,6 +311,18 @@ h1 em, h2 em, h3 em { color: var(--pink); font-weight: 400; }
 .quiz-answer p { margin: 7px 0 0; color: #eee1e9; font: 500 16px/1.5 var(--serif); white-space: pre-wrap; }
 .quiz-start > p { margin: 0; color: #a99ba6; font-size: 9px; line-height: 1.6; }
 .quiz-score { color: #c99bb4; font-size: 9px; }
+.quiz-pack-controls { display: grid; gap: 8px; }
+.quiz-pack-form { display: flex; gap: 7px; }
+.quiz-pack-form input { min-width: 0; flex: 1; padding: 9px; border: 1px solid rgba(255,255,255,.1); border-radius: 3px; background: rgba(8,7,9,.48); color: #dfd3dc; font-size: 10px; }
+.quiz-history { display: grid; gap: 7px; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,.07); }
+.quiz-history-summary, .quiz-history-entry { display: flex; align-items: center; gap: 8px; }
+.quiz-history-summary { justify-content: space-between; color: #c99bb4; font-size: 9px; }
+.quiz-history-entry { color: #b7adb7; font-size: 9px; }
+.quiz-history-entry > span { flex: 1; }
+.quiz-history-entry small { color: #837984; }
+.quiz-history-entry strong { font-size: 8px; }
+.quiz-history-correct { color: #9dc9a1; }
+.quiz-history-incorrect { color: #d997a5; }
 .quiz-question-form { display: grid; gap: 9px; margin-top: 12px; }
 .quiz-question-list { display: grid; gap: 6px; margin-top: 12px; }
 .quiz-question-editor { padding: 8px; border: 1px solid rgba(255,255,255,.07); border-radius: 3px; color: #c9bec6; font-size: 9px; }
@@ -450,6 +469,23 @@ h1 em, h2 em, h3 em { color: var(--pink); font-weight: 400; }
 .install-app-button { display: inline-flex; align-items: center; gap: 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 3px; background: transparent; color: var(--pink); font-size: 9px; }
 .install-app-button:hover { border-color: var(--pink); }
 .install-hint { color: #817881; }
+.cloud-sync-section { max-width: 870px; padding-top: 35px; }
+.cloud-sync-card { padding: 25px; border: 1px solid rgba(243,182,206,.2); background: rgba(18,17,19,.78); }
+.cloud-sync-heading h2 { margin: 10px 0 7px; color: #f5edf1; font: 400 35px var(--serif); }
+.cloud-sync-heading p { max-width: 590px; color: #9c939c; font-size: 10px; line-height: 1.7; }
+.cloud-login-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 12px; margin-top: 18px; }
+.cloud-login-form label, .cloud-password-label { display: grid; gap: 6px; color: #b8aab5; font-size: 10px; }
+.cloud-login-form input, .cloud-password-label input { width: 100%; padding: 10px; border: 1px solid rgba(255,255,255,.12); border-radius: 3px; background: #0a090b; color: #eee2eb; font-size: 12px; }
+.cloud-login-form .button { justify-self: start; grid-column: 1 / -1; }
+.cloud-sync-controls { margin-top: 18px; }
+.cloud-account { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; color: #b8aab5; font-size: 10px; }
+.cloud-account strong { color: #f2e7ed; }
+.cloud-password-label { max-width: 440px; }
+.cloud-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin-top: 13px; }
+.cloud-snapshot-meta { margin: 11px 0 0; color: #968b96; font-size: 9px; }
+.cloud-status { display: flex; align-items: center; gap: 7px; min-height: 14px; margin: 14px 0 0; color: #c3a0b2; font-size: 9px; line-height: 1.6; overflow-wrap: anywhere; }
+.cloud-privacy { display: flex; align-items: flex-start; gap: 6px; margin: 12px 0 0; color: #827982; font-size: 9px; line-height: 1.6; }
+.cloud-privacy svg { flex: 0 0 auto; margin-top: 1px; color: #b28fa4; }
 .backup-section { max-width: 870px; padding-top: 35px; padding-bottom: 75px; }
 .backup-card { padding: 25px; border: 1px solid var(--line); background: rgba(18,17,19,.7); }
 .backup-card h2 { margin: 10px 0 7px; color: #f5edf1; font: 400 35px var(--serif); }
@@ -562,6 +598,7 @@ h1 em, h2 em, h3 em { color: var(--pink); font-weight: 400; }
   .featured-memory-copy { padding: 19px; }
   .year-review-stats strong { font-size: 20px; }
   .scrapbook-toolbar { align-items: flex-start; flex-direction: column; margin-top: -14px; }
+  .scrapbook-toolbar > div { display: grid; width: 100%; }
   .scrapbook-toolbar .button { width: 100%; }
   .celebration-panel { padding: 18px; }
   .celebration-form { grid-template-columns: 1fr; }
@@ -590,6 +627,10 @@ h1 em, h2 em, h3 em { color: var(--pink); font-weight: 400; }
   .site-footer > span:last-child { text-align: left; }
   .backup-actions { align-items: stretch; flex-direction: column; }
   .backup-actions .button { width: 100%; }
+  .cloud-login-form { grid-template-columns: 1fr; }
+  .cloud-login-form .button { grid-column: 1; }
+  .cloud-actions { align-items: stretch; flex-direction: column; }
+  .cloud-actions .button { width: 100%; }
   .date-hint { display: none; }
   .lightbox { padding: 55px 14px; }
   .lightbox-content { max-width: 100%; }
@@ -620,6 +661,13 @@ h1 em, h2 em, h3 em { color: var(--pink); font-weight: 400; }
   #scrapbook .scrapbook-media.video-attached { display: grid !important; place-items: center !important; padding: 8px !important; }
   #scrapbook .scrapbook-media.video-attached video { display: none !important; }
   #scrapbook .scrapbook-video-print { display: block !important; color: #333 !important; font-size: 10pt !important; }
+  body.printing-photobook #scrapbook .section-heading, body.printing-photobook #scrapbook .scrapbook-toolbar, body.printing-photobook #scrapbook .add-scrapbook-page { display: none !important; }
+  body.printing-photobook #scrapbook .photobook-cover { display: grid !important; align-content: center !important; justify-items: center !important; height: 250mm !important; color: #222 !important; text-align: center !important; page-break-after: always !important; break-after: page !important; }
+  body.printing-photobook #scrapbook .photobook-cover h1 { margin: 10mm 0 4mm !important; color: #222 !important; font: 500 34pt Georgia, serif !important; }
+  body.printing-photobook #scrapbook .photobook-cover h1 em { color: #8d5b78 !important; }
+  body.printing-photobook #scrapbook .photobook-cover p, body.printing-photobook #scrapbook .photobook-cover span { color: #555 !important; }
+  body.printing-photobook #scrapbook .scrapbook-page { break-after: page !important; page-break-after: always !important; }
+  body.printing-photobook #scrapbook .scrapbook-page:last-child { break-after: auto !important; page-break-after: auto !important; }
   body.printing-collage * { visibility: hidden !important; }
   body.printing-collage #scrapbook, body.printing-collage #scrapbook * { visibility: hidden !important; }
   body.printing-collage #collage-print-area, body.printing-collage #collage-print-area * { visibility: visible !important; }

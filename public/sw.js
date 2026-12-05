@@ -1,5 +1,5 @@
 // Bump this when publishing new app-shell assets so installed copies refresh their cache.
-const CACHE_NAME = 'our-little-universe-shell-v6'
+const CACHE_NAME = 'our-little-universe-shell-v7'
 const STATIC_URLS = ['/', '/manifest.webmanifest', '/app-icon.svg', '/favicon.svg']
 
 self.addEventListener('install', (event) => {

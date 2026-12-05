@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { openDB, type DBSchema } from 'idb'
+import { Capacitor } from '@capacitor/core'
+import { LocalNotifications } from '@capacitor/local-notifications'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
   AudioLines,
+  Bell,
   BookHeart,
   CalendarDays,
   Camera,
@@ -43,6 +46,7 @@ import wasmURL from '@ffmpeg/core/wasm?url'
 import { gps as readGps } from 'exifr'
 import JSZip from 'jszip'
 import { z } from 'zod'
+import { isTauri } from '@tauri-apps/api/core'
 import './App.css'
 
 type MediaKind = 'image' | 'video' | 'audio'
@@ -52,6 +56,15 @@ type MovieStyle = 'cinematic' | 'soft' | 'midnight' | 'minimal'
 type MovieTransition = 'crossfade' | 'cut'
 type ColorTheme = 'space' | 'rose' | 'lavender' | 'ocean'
 type GallerySort = 'newest' | 'oldest' | 'title' | 'favorites'
+
+const nativeShell = Capacitor.isNativePlatform() || isTauri()
+const syncApiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
+const syncApiUrl = (path: string) => {
+  if (nativeShell && !syncApiBaseUrl) {
+    throw new Error('Cloud sync needs VITE_API_BASE_URL in the native build environment.')
+  }
+  return `${syncApiBaseUrl}${path}`
+}
 
 type InstallPromptEvent = Event & {
   prompt: () => Promise<void>
@@ -67,6 +80,7 @@ type MediaItem = {
   kind: MediaKind
   mime: string
   favorite: boolean
+  relatedMemoryId?: string | null
 }
 
 type StoryEntry = {
@@ -130,6 +144,15 @@ type CoupleQuizQuestion = {
   id: string
   prompt: string
   answer: string
+  pack: string
+}
+
+type QuizHistoryEntry = {
+  id: string
+  pack: string
+  prompt: string
+  date: string
+  correct: boolean
 }
 
 type DatePlan = {
@@ -138,6 +161,13 @@ type DatePlan = {
   idea: string
   notes: string
   completed: boolean
+}
+
+type CloudSnapshot = {
+  exists: boolean
+  revision: string | null
+  updatedAt: string | null
+  size: number
 }
 
 type CollagePhoto = {
@@ -164,10 +194,14 @@ type SiteContent = {
   bucketList: BucketListItem[]
   moodEntries: MoodEntry[]
   quizQuestions: CoupleQuizQuestion[]
+  quizPacks: string[]
+  quizHistory: QuizHistoryEntry[]
   datePlans: DatePlan[]
+  reminderLog: string[]
   featuredMemoryId: string | null
 }
 
+const DEFAULT_QUIZ_PACK = 'Our little universe'
 const DEFAULT_DATE_IDEAS = [
   'Cook a new recipe together',
   'Take a sunset walk',
@@ -175,6 +209,10 @@ const DEFAULT_DATE_IDEAS = [
   'Plan a screen-free picnic',
   'Choose a film neither of you has seen',
 ]
+
+function pickRandomItem<T>(items: T[]): T | undefined {
+  return items[Math.floor(Math.random() * items.length)]
+}
 
 const mediaItemSchema = z.object({
   id: z.string().min(1),
@@ -185,6 +223,7 @@ const mediaItemSchema = z.object({
   kind: z.enum(['image', 'video', 'audio']),
   mime: z.string(),
   favorite: z.boolean(),
+  relatedMemoryId: z.string().min(1).nullable().optional(),
 })
 
 const storyEntrySchema = z.object({
@@ -232,6 +271,15 @@ const quizQuestionSchema = z.object({
   id: z.string().min(1),
   prompt: z.string(),
   answer: z.string(),
+  pack: z.string().default(DEFAULT_QUIZ_PACK),
+})
+
+const quizHistorySchema = z.object({
+  id: z.string().min(1),
+  pack: z.string(),
+  prompt: z.string(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  correct: z.boolean(),
 })
 
 const datePlanSchema = z.object({
@@ -259,7 +307,10 @@ const siteContentSchema = z.object({
   bucketList: z.array(bucketListItemSchema).default([]),
   moodEntries: z.array(moodEntrySchema).default([]),
   quizQuestions: z.array(quizQuestionSchema).default([]),
+  quizPacks: z.array(z.string().trim().min(1).max(40)).min(1).max(30).default([DEFAULT_QUIZ_PACK]),
+  quizHistory: z.array(quizHistorySchema).max(500).default([]),
   datePlans: z.array(datePlanSchema).default([]),
+  reminderLog: z.array(z.string()).max(500).default([]),
   featuredMemoryId: z.string().min(1).nullable().default(null),
 })
 
@@ -321,6 +372,11 @@ const NAV_ITEMS = [
   ['Playlist', 'playlist'],
 ] as const
 
+const DEFAULT_LETTER =
+  'Dear Anii, ❤️\n\nI don\'t know how to put everything I feel into words, but I just want you to know that you are truly special to me.\n\nSome people come into our lives and make ordinary moments feel beautiful. You are one of those people. Your presence, your smile, and even the little things about you mean more to me than you might realize.\n\nI may not always express my feelings perfectly, but I hope you never doubt that you hold a special place in my heart. No matter where life takes us, I wish you endless happiness, beautiful memories, and all the love you deserve.\n\nThank you for being you. Some feelings are too precious to explain, and you are one of them.\n\nWith lots of love. ❤️'
+const PREVIOUS_DEFAULT_LETTER =
+  'To my Anii😚💌,\n\nThis little space is for the moments, memories, and words we want to keep close. Add your own letter here whenever you are ready.\n\nAlways yours,\n😣✨'
+
 const initialContent: SiteContent = {
   timeline: [
     {
@@ -346,8 +402,7 @@ const initialContent: SiteContent = {
       mediaIds: [],
     },
   ],
-  letter:
-    'To my Anii😚💌,\n\nThis little space is for the moments, memories, and words we want to keep close. Add your own letter here whenever you are ready.\n\nAlways yours,\n😣✨',
+  letter: DEFAULT_LETTER,
   reasons: [
     'The way you smile.',
     'The little things you do.',
@@ -388,9 +443,24 @@ const initialContent: SiteContent = {
       title: "Open when you can't sleep 🌌",
       message: "Hey Anii,\n\nStill awake? I wish I could sit beside you and talk about all the random things until you finally fall asleep.\n\nFor now, take a deep breath, relax your mind, and let go of everything worrying you. Tomorrow is a new day, with new possibilities and new reasons to smile.\n\nDon't overthink everything tonight. You deserve a peaceful sleep.\n\nGood night, Anii. Sending you the sweetest dreams and a warm hug. ❤️",
     },
-    { id: 'angry', title: "Open when you're angry with me", message: '' },
-    { id: 'smile', title: 'Open when you need a smile', message: '' },
-    { id: 'anniversary', title: 'Open on our anniversary', message: '' },
+    {
+      id: 'angry',
+      title: "Open when you're angry with me ❤️",
+      message:
+        "Dear Anii, 🥺\n\nI know you might be upset with me right now, and maybe I did something that hurt you. I'm truly sorry if my words or actions made you feel that way.\n\nI never want my ego to become bigger than the bond we share. Your feelings matter to me, and I want to understand them, not ignore them.\n\nWe don't have to be perfect. We just need to listen, understand and never stop caring.\n\nEven when you're angry with me, please remember that you are still very special to me. ❤️",
+    },
+    {
+      id: 'smile',
+      title: 'Open when you need a smile 😊',
+      message:
+        "Hey Anii! 💖\n\nStop whatever you're doing and give me your cutest smile right now! Yes, I'm serious. 😄\n\nYou know what? Life isn't always perfect, but there are so many little things worth smiling about. Don't let one bad moment ruin your beautiful day.\n\nAnd if nothing else makes you smile, just remember there's someone who thinks you're amazing and wishes you happiness every single day.\n\nNow smile! You look beautiful when you're happy. ❤️",
+    },
+    {
+      id: 'anniversary',
+      title: 'Open on our anniversary 💌',
+      message:
+        "Dear Anii, ❤️\n\nHappy Anniversary! ❤️\n\nToday is a reminder of all the beautiful moments, little memories, laughter and feelings that make our bond special.\n\nI'm grateful for every conversation, every smile and every little moment we've shared. I hope we continue creating countless beautiful memories together.\n\nI don't know what the future holds, but I hope it brings us more happiness, understanding, adventures and reasons to smile.\n\nThank you for being such a special part of my universe.\n\nHere's to us, our memories, and all the beautiful moments still waiting for us. ❤️\n\nForever with lots of love. 💗",
+    },
   ],
   scrapbookPages: [],
   celebrationDates: [],
@@ -402,7 +472,10 @@ const initialContent: SiteContent = {
   bucketList: [],
   moodEntries: [],
   quizQuestions: [],
+  quizPacks: [DEFAULT_QUIZ_PACK],
+  quizHistory: [],
   datePlans: [],
+  reminderLog: [],
   featuredMemoryId: null,
 }
 
@@ -507,6 +580,23 @@ const formatDuration = (milliseconds: number) => {
 
 const localDateKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 const monthDateKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+const reminderScheduleDate = (date: string, yearly: boolean, now: Date) => {
+  const [year, month, day] = date.split('-').map(Number)
+  let scheduled = new Date(yearly ? now.getFullYear() : year, month - 1, day, 9)
+  if (localDateKey(scheduled) < localDateKey(now)) {
+    if (!yearly) return null
+    scheduled.setFullYear(scheduled.getFullYear() + 1)
+  }
+  if (localDateKey(scheduled) === localDateKey(now) && scheduled <= now) {
+    scheduled = new Date(now.getTime() + 5000)
+  }
+  return scheduled
+}
+const reminderNotificationId = (key: string) => {
+  let hash = 2166136261
+  for (const character of key) hash = Math.imul(hash ^ character.charCodeAt(0), 16777619)
+  return (hash >>> 0) % 2147483647 + 1
+}
 const isDateKey = (value: string) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
   const date = new Date(`${value}T00:00:00`)
@@ -818,10 +908,19 @@ function App() {
   const [calendarMonth, setCalendarMonth] = useState(() => monthDateKey(new Date()))
   const [selectedCalendarDate, setSelectedCalendarDate] = useState(() => localDateKey(new Date()))
   const [quizDraft, setQuizDraft] = useState({ prompt: '', answer: '' })
+  const [quizPackDraft, setQuizPackDraft] = useState('')
+  const [activeQuizPack, setActiveQuizPack] = useState(DEFAULT_QUIZ_PACK)
   const [activeQuizId, setActiveQuizId] = useState<string | null>(null)
   const [quizGuess, setQuizGuess] = useState('')
   const [quizRevealed, setQuizRevealed] = useState(false)
   const [quizScore, setQuizScore] = useState({ correct: 0, answered: 0 })
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() => (
+    Capacitor.isNativePlatform()
+      ? 'default'
+      : typeof Notification === 'undefined'
+        ? 'unsupported'
+        : Notification.permission
+  ))
   const [datePlanDraft, setDatePlanDraft] = useState(() => ({ date: localDateKey(new Date()), idea: '', notes: '' }))
   const [yearReviewYear, setYearReviewYear] = useState(() => String(new Date().getFullYear()))
   const [yearReviewURL, setYearReviewURL] = useState<string | null>(null)
@@ -864,6 +963,7 @@ function App() {
   const [musicPlaying, setMusicPlaying] = useState(false)
   const [musicVolume, setMusicVolume] = useState(0.7)
   const [recordingVoice, setRecordingVoice] = useState(false)
+  const [recordingMemoryId, setRecordingMemoryId] = useState<string | null>(null)
   const [backupBusy, setBackupBusy] = useState(false)
   const [backupStatus, setBackupStatus] = useState('')
   const [backupDialog, setBackupDialog] = useState<'encrypt' | 'decrypt' | null>(null)
@@ -871,6 +971,13 @@ function App() {
   const [backupPassword, setBackupPassword] = useState('')
   const [backupPasswordConfirm, setBackupPasswordConfirm] = useState('')
   const [backupDialogError, setBackupDialogError] = useState('')
+  const [cloudAuthenticated, setCloudAuthenticated] = useState(false)
+  const [cloudUsername, setCloudUsername] = useState('')
+  const [cloudLoginDraft, setCloudLoginDraft] = useState({ username: '', password: '' })
+  const [cloudEncryptionPassword, setCloudEncryptionPassword] = useState('')
+  const [cloudSnapshot, setCloudSnapshot] = useState<CloudSnapshot | null>(null)
+  const [cloudBusy, setCloudBusy] = useState(false)
+  const [cloudStatus, setCloudStatus] = useState('')
   const [surpriseRevealed, setSurpriseRevealed] = useState(false)
   const [editingSurprise, setEditingSurprise] = useState(false)
   const uploadRef = useRef<HTMLInputElement>(null)
@@ -883,6 +990,7 @@ function App() {
   const yearReviewURLRef = useRef<string | null>(null)
   const memoryCardURLRef = useRef<string | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
+  const sentReminderKeysRef = useRef(new Set<string>())
 
   const activeItem = media.find((item) => item.id === activeMedia)
   const galleryItems = media.filter((item) => item.kind !== 'audio')
@@ -890,6 +998,7 @@ function App() {
   const featuredMemory = galleryItems.find((item) => item.id === content.featuredMemoryId)
   const memoryCardPhoto = photoItems.find((item) => item.id === selectedMemoryCardId)
   const todayDate = localDateKey(new Date(now))
+  const todayYear = new Date(now).getFullYear()
   const todayLabel = new Date(now).toLocaleDateString(undefined, { month: 'long', day: 'numeric' })
   const onThisDayMemories = galleryItems
     .filter((item) => /^\d{4}-\d{2}-\d{2}$/.test(item.date) && item.date.slice(5) === todayDate.slice(5) && item.date < todayDate)
@@ -897,6 +1006,13 @@ function App() {
     .slice(0, 3)
   const musicItems = media.filter((item) => item.kind === 'audio' && item.album !== 'Voice Memories')
   const voiceItems = media.filter((item) => item.kind === 'audio' && item.album === 'Voice Memories')
+  const voiceNotesByMemory = new Map<string, MediaItem[]>()
+  voiceItems.forEach((item) => {
+    if (!item.relatedMemoryId) return
+    const notes = voiceNotesByMemory.get(item.relatedMemoryId) ?? []
+    notes.push(item)
+    voiceNotesByMemory.set(item.relatedMemoryId, notes)
+  })
   const normalizedSearch = mediaSearch.trim().toLocaleLowerCase()
   const filteredGallery = galleryItems.filter((item) => {
     const matchesAlbum = albumFilter === 'All memories'
@@ -956,6 +1072,9 @@ function App() {
     .slice(0, 4)
   const selectedCollageItems = photoItems.filter((item) => selectedForCollage.includes(item.id))
   const activeQuizQuestion = content.quizQuestions.find((question) => question.id === activeQuizId)
+  const activeQuizQuestions = content.quizQuestions.filter((question) => question.pack === activeQuizPack)
+  const quizHistoryForPack = content.quizHistory.filter((entry) => entry.pack === activeQuizPack)
+  const recentQuizHistory = quizHistoryForPack.slice(0, 5)
 
   useEffect(() => {
     const onInstallPrompt = (event: Event) => {
@@ -968,7 +1087,7 @@ function App() {
     }
     window.addEventListener('beforeinstallprompt', onInstallPrompt)
     window.addEventListener('appinstalled', onInstalled)
-    if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+    if (!nativeShell && import.meta.env.PROD && 'serviceWorker' in navigator) {
       void navigator.serviceWorker.register('/sw.js').catch((error: unknown) => {
         console.error('The offline app shell could not be registered.', error)
       })
@@ -988,16 +1107,36 @@ function App() {
       if (!active) return
       if (savedContent) {
         const savedOpenWhen = savedContent.openWhen ?? []
+        const quizQuestions = (savedContent.quizQuestions ?? []).map((question) => ({
+          ...question,
+          pack: typeof question.pack === 'string' && question.pack.trim()
+            ? question.pack.trim()
+            : DEFAULT_QUIZ_PACK,
+        }))
+        const quizPacks = [...new Set([
+          ...(savedContent.quizPacks ?? []).map((pack) => pack.trim()).filter(Boolean),
+          DEFAULT_QUIZ_PACK,
+          ...quizQuestions.map((question) => question.pack),
+        ])]
         const openWhen = [
           ...initialContent.openWhen.map((defaultCard) => {
             const savedCard = savedOpenWhen.find((card) => card.id === defaultCard.id)
-            return typeof savedCard?.message === 'string' && savedCard.message.trim() ? savedCard : defaultCard
+            return typeof savedCard?.message === 'string' && savedCard.message.trim()
+              ? { ...savedCard, title: defaultCard.title }
+              : defaultCard
           }),
           ...savedOpenWhen.filter((card) => !initialContent.openWhen.some((defaultCard) => defaultCard.id === card.id)),
         ]
+        setActiveQuizPack((current) => quizPacks.includes(current) ? current : quizPacks[0] ?? DEFAULT_QUIZ_PACK)
         setContent({
           ...initialContent,
           ...savedContent,
+          letter:
+            savedContent.letter === PREVIOUS_DEFAULT_LETTER
+              ? DEFAULT_LETTER
+              : typeof savedContent.letter === 'string'
+                ? savedContent.letter
+                : initialContent.letter,
           timeline: (savedContent.timeline ?? initialContent.timeline).map((entry) => ({
             ...entry,
             mediaIds: entry.mediaIds ?? [],
@@ -1012,8 +1151,11 @@ function App() {
           dailyAnswers: savedContent.dailyAnswers ?? [],
           bucketList: savedContent.bucketList ?? [],
           moodEntries: savedContent.moodEntries ?? [],
-          quizQuestions: savedContent.quizQuestions ?? [],
+          quizQuestions,
+          quizPacks,
+          quizHistory: savedContent.quizHistory ?? [],
           datePlans: savedContent.datePlans ?? [],
+          reminderLog: savedContent.reminderLog ?? [],
           featuredMemoryId: savedContent.featuredMemoryId ?? null,
         })
       }
@@ -1031,6 +1173,139 @@ function App() {
       active = false
     }
   }, [])
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    LocalNotifications.checkPermissions()
+      .then(({ display }) => {
+        setNotificationPermission(display === 'granted' ? 'granted' : display === 'denied' ? 'denied' : 'default')
+      })
+      .catch((error: unknown) => {
+        setErrorMessage(error instanceof Error ? `Notification permission check failed: ${error.message}` : 'Notification permission check failed.')
+      })
+  }, [])
+
+  useEffect(() => {
+    if (!contentLoaded || !Capacitor.isNativePlatform() || notificationPermission !== 'granted') return
+    let active = true
+    const synchronizeReminders = async () => {
+      const now = new Date()
+      const reminders = [
+        ...content.celebrationDates.flatMap((entry) => {
+          const at = reminderScheduleDate(entry.date, true, now)
+          if (!at) return []
+          const key = `${localDateKey(at)}:anniversary:${entry.id}`
+          return [{
+            id: reminderNotificationId(key),
+            key,
+            title: `Today is ${entry.title} 💌`,
+            body: 'A little reminder to celebrate a day that matters to you both.',
+            schedule: { at },
+          }]
+        }),
+        ...content.datePlans.flatMap((entry) => {
+          if (entry.completed) return []
+          const at = reminderScheduleDate(entry.date, false, now)
+          if (!at) return []
+          const key = `${entry.date}:date-plan:${entry.id}`
+          return [{
+            id: reminderNotificationId(key),
+            key,
+            title: 'Your date plan is today ✨',
+            body: entry.idea,
+            schedule: { at },
+          }]
+        }),
+      ]
+      const pending = await LocalNotifications.getPending()
+      if (!active) return
+      const pendingById = new Map(pending.notifications.map((notification) => [notification.id, notification]))
+      const scheduledReminders = reminders.filter(({ key, id }) => (
+        !content.reminderLog.includes(key) || pendingById.has(id)
+      ))
+      const scheduledIds = new Set(scheduledReminders.map(({ id }) => id))
+      const staleNotifications = pending.notifications.filter(({ id }) => !scheduledIds.has(id))
+      if (staleNotifications.length) {
+        await LocalNotifications.cancel({ notifications: staleNotifications.map(({ id }) => ({ id })) })
+      }
+      if (!active) return
+      const changedReminders = scheduledReminders.filter(({ id, title, body }) => {
+        const existing = pendingById.get(id)
+        return !existing || existing.title !== title || existing.body !== body
+      })
+      if (changedReminders.length) {
+        await LocalNotifications.schedule({
+          notifications: changedReminders.map(({ key: _key, ...notification }) => notification),
+        })
+        setContent((current) => ({
+          ...current,
+          reminderLog: [...new Set([
+            ...current.reminderLog,
+            ...changedReminders.map(({ key }) => key),
+          ])].slice(-500),
+        }))
+      }
+    }
+    void synchronizeReminders().catch((error: unknown) => {
+      if (active) {
+        setErrorMessage(error instanceof Error ? `A date reminder could not be scheduled: ${error.message}` : 'A date reminder could not be scheduled.')
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [contentLoaded, content.celebrationDates, content.datePlans, content.reminderLog, notificationPermission])
+
+  useEffect(() => {
+    if (!contentLoaded || Capacitor.isNativePlatform() || notificationPermission !== 'granted') return
+    const dueReminders = [
+      ...content.celebrationDates
+        .filter((entry) => entry.date.slice(5) === todayDate.slice(5))
+        .map((entry) => ({
+          key: `${todayDate}:anniversary:${entry.id}`,
+          title: `Today is ${entry.title} 💌`,
+          body: 'A little reminder to celebrate a day that matters to you both.',
+        })),
+      ...content.datePlans
+        .filter((entry) => entry.date === todayDate && !entry.completed)
+        .map((entry) => ({
+          key: `${todayDate}:date-plan:${entry.id}`,
+          title: 'Your date plan is today ✨',
+          body: entry.idea,
+        })),
+    ].filter((entry) => (
+      !content.reminderLog.includes(entry.key) && !sentReminderKeysRef.current.has(entry.key)
+    ))
+    if (!dueReminders.length) return
+
+    const deliverReminders = async () => {
+      const sentKeys: string[] = []
+      for (const reminder of dueReminders) {
+        try {
+          const registration = 'serviceWorker' in navigator
+            ? await navigator.serviceWorker.getRegistration()
+            : undefined
+          if (registration) {
+            await registration.showNotification(reminder.title, { body: reminder.body, icon: '/app-icon.svg' })
+          } else {
+            new Notification(reminder.title, { body: reminder.body, icon: '/app-icon.svg' })
+          }
+          sentReminderKeysRef.current.add(reminder.key)
+          sentKeys.push(reminder.key)
+        } catch (error) {
+          setErrorMessage(error instanceof Error ? `A date reminder could not be shown: ${error.message}` : 'A date reminder could not be shown.')
+          break
+        }
+      }
+      if (sentKeys.length) {
+        setContent((current) => ({
+          ...current,
+          reminderLog: [...new Set([...current.reminderLog, ...sentKeys])].slice(-500),
+        }))
+      }
+    }
+    void deliverReminders()
+  }, [contentLoaded, content.celebrationDates, content.datePlans, content.reminderLog, notificationPermission, todayDate])
 
   useEffect(() => {
     if (!contentLoaded) return
@@ -1051,11 +1326,13 @@ function App() {
     const resetPrintMode = () => {
       setPrintingCollage(false)
       document.body.classList.remove('printing-collage')
+      document.body.classList.remove('printing-photobook')
     }
     window.addEventListener('afterprint', resetPrintMode)
     return () => {
       window.removeEventListener('afterprint', resetPrintMode)
       document.body.classList.remove('printing-collage')
+      document.body.classList.remove('printing-photobook')
     }
   }, [])
 
@@ -1083,42 +1360,49 @@ function App() {
     setMedia((current) => [item, ...current])
   }
 
+  const createBackupBlob = async (password?: string) => {
+    if (password && !crypto.subtle) throw new Error('Encrypted backups require a secure browser context such as localhost or HTTPS.')
+    const db = await dbPromise
+    const [savedContent, savedMedia] = await Promise.all([
+      db.get('content', 'site'),
+      db.getAll('media'),
+    ])
+    const zip = new JSZip()
+    const mediaManifest = savedMedia.map(({ item, blob }) => {
+      const extension = item.mime.split('/')[1]?.split(';')[0]?.replace(/[^a-zA-Z0-9]/g, '') || 'bin'
+      const path = `media/${item.id}.${extension}`
+      zip.file(path, blob, { binary: true, compression: 'STORE' })
+      return { item, path }
+    })
+    const backupContent = savedContent ?? content
+    zip.file('backup.json', JSON.stringify({
+      format: 'our-little-universe-backup',
+      version: 1,
+      content: {
+        ...initialContent,
+        ...backupContent,
+        timeline: backupContent.timeline.map((entry) => ({
+          ...entry,
+          mediaIds: entry.mediaIds ?? [],
+        })),
+        scrapbookPages: savedContent?.scrapbookPages ?? content.scrapbookPages,
+      },
+      media: mediaManifest,
+    }))
+    const archive = await zip.generateAsync({ type: 'blob', compression: 'STORE' })
+    return {
+      blob: password ? await encryptBackup(archive, password) : archive,
+      mediaCount: savedMedia.length,
+    }
+  }
+
   const downloadBackup = async (password?: string) => {
     setBackupBusy(true)
     setBackupStatus('Preparing your backup…')
     setErrorMessage('')
     try {
-      if (password && !crypto.subtle) throw new Error('Encrypted backups require a secure browser context such as localhost or HTTPS.')
-      const db = await dbPromise
-      const [savedContent, savedMedia] = await Promise.all([
-        db.get('content', 'site'),
-        db.getAll('media'),
-      ])
-      const zip = new JSZip()
-      const mediaManifest = savedMedia.map(({ item, blob }) => {
-        const extension = item.mime.split('/')[1]?.split(';')[0]?.replace(/[^a-zA-Z0-9]/g, '') || 'bin'
-        const path = `media/${item.id}.${extension}`
-        zip.file(path, blob, { binary: true, compression: 'STORE' })
-        return { item, path }
-      })
-      const backupContent = savedContent ?? content
-      zip.file('backup.json', JSON.stringify({
-        format: 'our-little-universe-backup',
-        version: 1,
-        content: {
-          ...initialContent,
-          ...backupContent,
-          timeline: backupContent.timeline.map((entry) => ({
-            ...entry,
-            mediaIds: entry.mediaIds ?? [],
-          })),
-          scrapbookPages: savedContent?.scrapbookPages ?? content.scrapbookPages,
-        },
-        media: mediaManifest,
-      }))
-      const archive = await zip.generateAsync({ type: 'blob', compression: 'STORE' })
-      const backupBlob = password ? await encryptBackup(archive, password) : archive
-      const url = URL.createObjectURL(backupBlob)
+      const { blob, mediaCount } = await createBackupBlob(password)
+      const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
       link.download = `our-little-universe-backup-${new Date().toISOString().slice(0, 10)}.${password ? 'olu-backup' : 'zip'}`
@@ -1126,7 +1410,7 @@ function App() {
       link.click()
       link.remove()
       window.setTimeout(() => URL.revokeObjectURL(url), 30000)
-      setBackupStatus(`Backup ready · ${savedMedia.length} media files`)
+      setBackupStatus(`Backup ready · ${mediaCount} media files`)
     } catch (error) {
       setBackupStatus('')
       setErrorMessage(error instanceof Error ? `Backup failed: ${error.message}` : 'Backup failed. Please try again.')
@@ -1135,7 +1419,7 @@ function App() {
     }
   }
 
-  const restoreBackup = async (file: File, password?: string) => {
+  const restoreBackup = async (file: File, password?: string): Promise<boolean> => {
     setBackupBusy(true)
     setBackupStatus('Checking backup file…')
     setErrorMessage('')
@@ -1170,6 +1454,11 @@ function App() {
         if (!zip.file(record.path)) throw new Error(`The backup is missing ${record.item.title}.`)
       }
       const visualMediaIds = new Set(manifest.media.filter(({ item }) => item.kind !== 'audio').map(({ item }) => item.id))
+      if (manifest.media.some(({ item }) => (
+        item.relatedMemoryId && !visualMediaIds.has(item.relatedMemoryId)
+      ))) {
+        throw new Error('A voice note refers to a memory that is missing or is not a photo/video.')
+      }
       if (manifest.content.timeline.some((entry) => entry.mediaIds.some((id) => !visualMediaIds.has(id)))) {
         throw new Error('A timeline chapter refers to media that is missing or is not a photo/video.')
       }
@@ -1187,7 +1476,7 @@ function App() {
       }))
       if (!window.confirm(`Restore ${entries.length} media files and saved content? This replaces the data currently stored in this browser.`)) {
         setBackupStatus('Restore cancelled.')
-        return
+        return false
       }
       const db = await dbPromise
       const transaction = db.transaction(['content', 'media'], 'readwrite')
@@ -1205,6 +1494,9 @@ function App() {
       objectURLsRef.current = nextURLs
       setObjectURLs(nextURLs)
       setContent(manifest.content)
+      setActiveQuizPack(manifest.content.quizPacks[0] ?? DEFAULT_QUIZ_PACK)
+      setActiveQuizId(null)
+      setQuizScore({ correct: 0, answered: 0 })
       setMedia(entries.map(({ item }) => item))
       setSelectedForMovie([])
       setSelectedForCollage([])
@@ -1213,8 +1505,6 @@ function App() {
       setActiveMedia(null)
       setMusicId(null)
       setMusicPlaying(false)
-      setActiveQuizId(null)
-      setQuizScore({ correct: 0, answered: 0 })
       if (collageURLRef.current) URL.revokeObjectURL(collageURLRef.current)
       if (yearReviewURLRef.current) URL.revokeObjectURL(yearReviewURLRef.current)
       if (memoryCardURLRef.current) URL.revokeObjectURL(memoryCardURLRef.current)
@@ -1225,11 +1515,218 @@ function App() {
       setYearReviewURL(null)
       setMemoryCardURL(null)
       setBackupStatus(`Restore complete · ${entries.length} media files`)
+      return true
     } catch (error) {
       setBackupStatus('')
       setErrorMessage(error instanceof Error ? `Restore failed: ${error.message}` : 'Restore failed. Please check the ZIP and try again.')
+      return false
     } finally {
       setBackupBusy(false)
+    }
+  }
+
+  const readCloudResponse = async (response: Response): Promise<unknown> => {
+    let body: unknown
+    try {
+      body = await response.json()
+    } catch {
+      throw new Error(`Cloud sync returned an invalid response (HTTP ${response.status}).`)
+    }
+    if (!response.ok) {
+      const parsedError = z.object({ error: z.string() }).safeParse(body)
+      throw new Error(parsedError.success ? parsedError.data.error : `Cloud sync failed (HTTP ${response.status}).`)
+    }
+    return body
+  }
+
+  const getCloudSnapshot = async (): Promise<CloudSnapshot | null> => {
+    const response = await fetch(syncApiUrl('/api/sync'), { credentials: 'include' })
+    if (response.status === 401) {
+      setCloudAuthenticated(false)
+      setCloudUsername('')
+      setCloudSnapshot(null)
+      setCloudEncryptionPassword('')
+      setCloudStatus('Your cloud session expired. Sign in again to continue.')
+      return null
+    }
+    const body = await readCloudResponse(response)
+    const parsedSnapshot = z.object({
+      exists: z.boolean(),
+      revision: z.string().nullable(),
+      updatedAt: z.string().nullable(),
+      size: z.number(),
+    }).safeParse(body)
+    if (!parsedSnapshot.success) throw new Error('Cloud sync returned invalid snapshot details.')
+    setCloudSnapshot(parsedSnapshot.data)
+    return parsedSnapshot.data
+  }
+
+  const refreshCloudSnapshot = async () => {
+    try {
+      const snapshot = await getCloudSnapshot()
+      if (snapshot) setCloudStatus(snapshot.exists ? 'Cloud snapshot is ready.' : 'No cloud snapshot yet. Upload one from this device.')
+    } catch (error) {
+      setCloudStatus(error instanceof Error ? error.message : 'Could not check cloud snapshot.')
+    }
+  }
+
+  useEffect(() => {
+    let cancelled = false
+    const checkCloudSession = async () => {
+      try {
+        const response = await fetch(syncApiUrl('/api/auth/session'), { credentials: 'include' })
+        const body = await readCloudResponse(response)
+        const parsedSession = z.object({
+          authenticated: z.boolean(),
+          username: z.string().nullable().optional(),
+        }).safeParse(body)
+        if (!parsedSession.success) throw new Error('Cloud sync returned invalid session details.')
+        if (cancelled) return
+        setCloudAuthenticated(parsedSession.data.authenticated)
+        setCloudUsername(parsedSession.data.username ?? '')
+        if (!parsedSession.data.authenticated) return
+        const snapshotResponse = await fetch(syncApiUrl('/api/sync'), { credentials: 'include' })
+        const snapshotBody = await readCloudResponse(snapshotResponse)
+        const parsedSnapshot = z.object({
+          exists: z.boolean(),
+          revision: z.string().nullable(),
+          updatedAt: z.string().nullable(),
+          size: z.number(),
+        }).safeParse(snapshotBody)
+        if (!parsedSnapshot.success) throw new Error('Cloud sync returned invalid snapshot details.')
+        if (cancelled) return
+        setCloudSnapshot(parsedSnapshot.data)
+        setCloudStatus(parsedSnapshot.data.exists ? 'Cloud snapshot is ready.' : 'No cloud snapshot yet. Upload one from this device.')
+      } catch (error) {
+        if (!cancelled) {
+          setCloudStatus(error instanceof Error
+            ? `Cloud sync is unavailable: ${error.message}`
+            : 'Cloud sync is unavailable. Check the API setup and try again.')
+        }
+      }
+    }
+    void checkCloudSession()
+    return () => { cancelled = true }
+  }, [])
+
+  const signInToCloud = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setCloudBusy(true)
+    setCloudStatus('Signing in…')
+    try {
+      const response = await fetch(syncApiUrl('/api/auth/login'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(cloudLoginDraft),
+      })
+      const body = await readCloudResponse(response)
+      const parsedSession = z.object({ username: z.string() }).safeParse(body)
+      if (!parsedSession.success) throw new Error('Cloud sync returned invalid sign-in details.')
+      setCloudAuthenticated(true)
+      setCloudUsername(parsedSession.data.username)
+      setCloudLoginDraft((current) => ({ ...current, password: '' }))
+      await refreshCloudSnapshot()
+    } catch (error) {
+      setCloudStatus(error instanceof Error ? error.message : 'Could not sign in to cloud sync.')
+    } finally {
+      setCloudLoginDraft((current) => ({ ...current, password: '' }))
+      setCloudBusy(false)
+    }
+  }
+
+  const signOutOfCloud = async () => {
+    setCloudBusy(true)
+    try {
+      const response = await fetch(syncApiUrl('/api/auth/logout'), { method: 'POST', credentials: 'include' })
+      if (!response.ok) await readCloudResponse(response)
+      setCloudAuthenticated(false)
+      setCloudUsername('')
+      setCloudSnapshot(null)
+      setCloudEncryptionPassword('')
+      setCloudStatus('Signed out of cloud sync.')
+    } catch (error) {
+      setCloudStatus(error instanceof Error ? error.message : 'Could not sign out of cloud sync.')
+    } finally {
+      setCloudBusy(false)
+    }
+  }
+
+  const uploadCloudSnapshot = async () => {
+    if (cloudEncryptionPassword.length < 8) {
+      setCloudStatus('Use an encryption password with at least 8 characters.')
+      return
+    }
+    setCloudBusy(true)
+    setCloudStatus('Checking the cloud snapshot…')
+    try {
+      const currentSnapshot = await getCloudSnapshot()
+      if (!currentSnapshot) return
+      if (currentSnapshot.exists && !window.confirm('Replace the existing cloud snapshot with this browser’s data? This is a one-way overwrite; download the current snapshot first if you need to keep it.')) {
+        setCloudStatus('Upload cancelled.')
+        return
+      }
+      setCloudStatus('Preparing and encrypting this browser’s backup…')
+      const { blob } = await createBackupBlob(cloudEncryptionPassword)
+      if (blob.size > 512 * 1024 * 1024) throw new Error('The encrypted backup must be smaller than 512 MB to upload.')
+      const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' }
+      if (currentSnapshot.exists) {
+        if (!currentSnapshot.revision) throw new Error('The cloud snapshot has no revision. Refresh and try again.')
+        headers['If-Match'] = currentSnapshot.revision
+      } else {
+        headers['If-None-Match'] = '*'
+      }
+      const response = await fetch(syncApiUrl('/api/sync'), {
+        method: 'PUT',
+        headers,
+        credentials: 'include',
+        body: blob,
+      })
+      const body = await readCloudResponse(response)
+      const parsedUpload = z.object({
+        revision: z.string(),
+        updatedAt: z.string(),
+        size: z.number(),
+      }).safeParse(body)
+      if (!parsedUpload.success) throw new Error('Cloud sync returned invalid upload details.')
+      setCloudSnapshot({ exists: true, ...parsedUpload.data })
+      setCloudStatus('Encrypted snapshot uploaded. Use the same encryption password to restore it on another device.')
+    } catch (error) {
+      setCloudStatus(error instanceof Error ? error.message : 'Could not upload the encrypted snapshot.')
+    } finally {
+      setCloudEncryptionPassword('')
+      setCloudBusy(false)
+    }
+  }
+
+  const downloadCloudSnapshot = async () => {
+    if (cloudEncryptionPassword.length < 8) {
+      setCloudStatus('Enter the encryption password for this snapshot (at least 8 characters).')
+      return
+    }
+    setCloudBusy(true)
+    setCloudStatus('Checking the cloud snapshot…')
+    try {
+      const snapshot = await getCloudSnapshot()
+      if (!snapshot) return
+      if (!snapshot.exists) {
+        setCloudStatus('There is no cloud snapshot to download yet.')
+        return
+      }
+      setCloudStatus('Downloading encrypted snapshot…')
+      const response = await fetch(syncApiUrl('/api/sync/download'), { credentials: 'include' })
+      if (!response.ok) await readCloudResponse(response)
+      const encryptedBackup = await response.blob()
+      const restored = await restoreBackup(
+        new File([encryptedBackup], 'cloud-snapshot.olu-backup', { type: 'application/octet-stream' }),
+        cloudEncryptionPassword,
+      )
+      setCloudStatus(restored ? 'Cloud snapshot restored to this browser.' : 'Cloud snapshot was not restored.')
+    } catch (error) {
+      setCloudStatus(error instanceof Error ? error.message : 'Could not download the cloud snapshot.')
+    } finally {
+      setCloudEncryptionPassword('')
+      setCloudBusy(false)
     }
   }
 
@@ -1319,8 +1816,26 @@ function App() {
 
   const deleteMedia = async (id: string) => {
     const db = await dbPromise
-    await db.delete('media', id)
-    setMedia((current) => current.filter((item) => item.id !== id))
+    const transaction = db.transaction('media', 'readwrite')
+    try {
+      await transaction.store.delete(id)
+      for (const voiceNote of media.filter((item) => item.relatedMemoryId === id)) {
+        const stored = await transaction.store.get(voiceNote.id)
+        if (stored) {
+          await transaction.store.put({
+            ...stored,
+            item: { ...stored.item, relatedMemoryId: null },
+          }, voiceNote.id)
+        }
+      }
+      await transaction.done
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? `Media could not be deleted: ${error.message}` : 'Media could not be deleted.')
+      return
+    }
+    setMedia((current) => current
+      .filter((item) => item.id !== id)
+      .map((item) => item.relatedMemoryId === id ? { ...item, relatedMemoryId: null } : item))
     setObjectURLs((current) => {
       const next = { ...current }
       if (next[id]) URL.revokeObjectURL(next[id])
@@ -1429,6 +1944,39 @@ function App() {
     setCelebrationDraft({ title: '', date: '' })
   }
 
+  const enableDateNotifications = async () => {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const { display } = await LocalNotifications.requestPermissions()
+        const permission = display === 'granted' ? 'granted' : display === 'denied' ? 'denied' : 'default'
+        setNotificationPermission(permission)
+        if (permission !== 'granted') {
+          setErrorMessage(permission === 'denied'
+            ? 'Date notifications are blocked in your device settings.'
+            : 'Date notifications were not enabled.')
+        }
+      } catch (error) {
+        setErrorMessage(error instanceof Error ? `Notification permission failed: ${error.message}` : 'Notification permission failed.')
+      }
+      return
+    }
+    if (typeof Notification === 'undefined') {
+      setNotificationPermission('unsupported')
+      return
+    }
+    try {
+      const permission = await Notification.requestPermission()
+      setNotificationPermission(permission)
+      if (permission !== 'granted') {
+        setErrorMessage(permission === 'denied'
+          ? 'Date notifications are blocked in this browser’s site settings.'
+          : 'Date notifications were not enabled.')
+      }
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? `Notification permission failed: ${error.message}` : 'Notification permission failed.')
+    }
+  }
+
   const addDateIdea = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const idea = dateIdeaDraft.trim()
@@ -1465,15 +2013,38 @@ function App() {
     if (!prompt || !answer) return
     setContent((current) => ({
       ...current,
-      quizQuestions: [...current.quizQuestions, { id: crypto.randomUUID(), prompt, answer }],
+      quizQuestions: [...current.quizQuestions, { id: crypto.randomUUID(), prompt, answer, pack: activeQuizPack }],
     }))
     setQuizDraft({ prompt: '', answer: '' })
   }
 
+  const addQuizPack = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const pack = quizPackDraft.trim()
+    if (!pack || pack.length > 40) return
+    const existing = content.quizPacks.find((entry) => entry.toLocaleLowerCase() === pack.toLocaleLowerCase())
+    if (existing) {
+      setActiveQuizPack(existing)
+      setActiveQuizId(null)
+      setQuizScore({ correct: 0, answered: 0 })
+      setQuizPackDraft('')
+      return
+    }
+    if (content.quizPacks.length >= 30) {
+      setErrorMessage('You can create up to 30 quiz packs.')
+      return
+    }
+    setContent((current) => ({ ...current, quizPacks: [...current.quizPacks, pack] }))
+    setActiveQuizPack(pack)
+    setActiveQuizId(null)
+    setQuizScore({ correct: 0, answered: 0 })
+    setQuizPackDraft('')
+  }
+
   const startQuiz = () => {
-    const available = content.quizQuestions.filter((question) => question.prompt.trim() && question.answer.trim())
+    const available = activeQuizQuestions.filter((question) => question.prompt.trim() && question.answer.trim())
     const choices = available.filter((question) => question.id !== activeQuizId)
-    const question = (choices.length ? choices : available)[Math.floor(Math.random() * (choices.length || available.length))]
+    const question = pickRandomItem(choices.length ? choices : available)
     if (!question) return
     setActiveQuizId(question.id)
     setQuizGuess('')
@@ -1481,9 +2052,20 @@ function App() {
   }
 
   const markQuizAnswer = (correct: boolean) => {
+    if (!activeQuizQuestion) return
     setQuizScore((current) => ({
       correct: current.correct + Number(correct),
       answered: current.answered + 1,
+    }))
+    setContent((current) => ({
+      ...current,
+      quizHistory: [{
+        id: crypto.randomUUID(),
+        pack: activeQuizQuestion.pack,
+        prompt: activeQuizQuestion.prompt,
+        date: todayDate,
+        correct,
+      }, ...current.quizHistory].slice(0, 500),
     }))
     setActiveQuizId(null)
     setQuizGuess('')
@@ -1708,6 +2290,12 @@ function App() {
     window.setTimeout(() => window.print(), 80)
   }
 
+  const printPhotoBook = () => {
+    if (!content.scrapbookPages.length) return
+    document.body.classList.add('printing-photobook')
+    window.setTimeout(() => window.print(), 80)
+  }
+
   const scanPhotoLocations = async () => {
     setErrorMessage('')
     setPhotoLocations([])
@@ -1757,7 +2345,7 @@ function App() {
     }
   }
 
-  const toggleVoiceRecording = async () => {
+  const toggleVoiceRecording = async (memoryId?: string) => {
     if (recordingVoice) {
       recorderRef.current?.stop()
       return
@@ -1777,30 +2365,38 @@ function App() {
       recorder.onstop = () => {
         stream.getTracks().forEach((track) => track.stop())
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
+        const relatedMemory = memoryId ? media.find((item) => item.id === memoryId) : undefined
         const item: MediaItem = {
           id: crypto.randomUUID(),
-          title: `Voice memory · ${new Date().toLocaleDateString()}`,
+          title: relatedMemory
+            ? `${relatedMemory.title} · voice note`
+            : `Voice memory · ${new Date().toLocaleDateString()}`,
           caption: '',
           date: new Date().toISOString().slice(0, 10),
           album: 'Voice Memories',
           kind: 'audio',
           mime: blob.type,
           favorite: false,
+          relatedMemoryId: memoryId ?? null,
         }
         void saveMediaBlob(item, blob).catch(() => setErrorMessage('The voice recording could not be saved in this browser.'))
         setRecordingVoice(false)
+        setRecordingMemoryId(null)
         recorderRef.current = null
       }
       recorder.onerror = () => {
         stream.getTracks().forEach((track) => track.stop())
         setRecordingVoice(false)
+        setRecordingMemoryId(null)
         setErrorMessage('The voice recording stopped unexpectedly.')
       }
       recorderRef.current = recorder
       recorder.start()
       setRecordingVoice(true)
+      setRecordingMemoryId(memoryId ?? null)
     } catch {
       setErrorMessage('Microphone access was not granted, so recording could not start.')
+      setRecordingMemoryId(null)
     }
   }
 
@@ -1809,7 +2405,7 @@ function App() {
       setErrorMessage('Choose at least one photo or video to make your movie.')
       return
     }
-    if (!window.crossOriginIsolated) {
+    if (!window.crossOriginIsolated && !Capacitor.isNativePlatform()) {
       setErrorMessage('Video rendering needs cross-origin isolation. Restart this app using the configured Vite server, then try again.')
       return
     }
@@ -2192,7 +2788,24 @@ function App() {
             }} aria-label="Edit special date"><span aria-hidden="true">✎</span></button>
           </div>
           <div className="celebration-panel">
-            <div className="celebration-heading"><div><span className="kicker">MARK THE DAYS THAT MATTER</span><h3>Our <em>anniversaries.</em></h3></div><CalendarDays size={20} /></div>
+            <div className="celebration-heading">
+              <div><span className="kicker">MARK THE DAYS THAT MATTER</span><h3>Our <em>anniversaries.</em></h3></div>
+              <button
+                className="button button-outline"
+                disabled={notificationPermission === 'unsupported' || notificationPermission === 'denied'}
+                onClick={() => void enableDateNotifications()}
+                title={notificationPermission === 'denied' ? 'Allow notifications in your device or browser settings.' : undefined}
+              >
+                <Bell size={14} />
+                {notificationPermission === 'granted'
+                  ? 'Reminders on'
+                  : notificationPermission === 'denied'
+                    ? 'Notifications blocked'
+                    : notificationPermission === 'unsupported'
+                      ? 'Not supported'
+                      : 'Enable reminders'}
+              </button>
+            </div>
             {content.celebrationDates.length > 0 && <div className="celebration-list">
               {[...content.celebrationDates].sort((a, b) => (daysUntilAnnualDate(a.date, new Date(now)) ?? Infinity) - (daysUntilAnnualDate(b.date, new Date(now)) ?? Infinity)).map((date) => {
                 const daysAway = daysUntilAnnualDate(date.date, new Date(now))
@@ -2208,7 +2821,7 @@ function App() {
               <input aria-label="Anniversary date" type="date" value={celebrationDraft.date} onChange={(event) => setCelebrationDraft((current) => ({ ...current, date: event.target.value }))} required />
               <button className="button button-outline" type="submit" disabled={!celebrationDraft.title.trim() || !celebrationDraft.date}><Plus size={14} /> Add date</button>
             </form>
-            <p className="celebration-note">Dates repeat yearly and stay saved on this browser.</p>
+            <p className="celebration-note">Anniversary and date-plan notifications appear on their day while this app is open. Dates stay saved in this browser.</p>
           </div>
         </section>
 
@@ -2250,6 +2863,19 @@ function App() {
                       <input className="memory-caption" aria-label="Memory caption" placeholder="Caption shown in your movie…" value={item.caption} onChange={(event) => void updateMedia(item.id, { caption: event.target.value })} />
                       <div className="memory-foot"><input aria-label="Memory date" type="date" value={item.date} onChange={(event) => void updateMedia(item.id, { date: event.target.value })} /><input className="album-name" aria-label="Memory album" value={item.album} onChange={(event) => void updateMedia(item.id, { album: event.target.value || 'Random Moments' })} /></div>
                       <button className={content.featuredMemoryId === item.id ? 'featured-memory-toggle selected' : 'featured-memory-toggle'} aria-pressed={content.featuredMemoryId === item.id} onClick={() => toggleFeaturedMemory(item.id)}><Stars size={13} />{content.featuredMemoryId === item.id ? 'Featured on home' : 'Feature on home'}</button>
+                      <div className="memory-voice-notes">
+                        {(voiceNotesByMemory.get(item.id) ?? []).map((voice) => (
+                          <audio key={voice.id} controls preload="none" src={objectURLs[voice.id]} aria-label={`Voice note for ${item.title}`} />
+                        ))}
+                        <button
+                          className="memory-voice-record"
+                          disabled={recordingVoice && recordingMemoryId !== item.id}
+                          onClick={() => void toggleVoiceRecording(item.id)}
+                        >
+                          <AudioLines size={13} />
+                          {recordingVoice && recordingMemoryId === item.id ? 'Stop recording' : 'Record voice note'}
+                        </button>
+                      </div>
                     </div>
                   </motion.article>
                 ))}
@@ -2271,8 +2897,20 @@ function App() {
         </section>
 
         <section className="section scrapbook-section" id="scrapbook">
+          <div className="photobook-cover">
+            <span className="kicker">A LITTLE BOOK OF US</span>
+            <h1>Our Little <em>Universe</em></h1>
+            <p>Our story, one memory at a time.</p>
+            <span>{todayYear}</span>
+          </div>
           <SectionHeading kicker="PAGES FROM OUR LITTLE WORLD" title={<>Our <em>scrapbook.</em></>} description="Gather favorite photos and videos with the words you want to remember." />
-          <div className="scrapbook-toolbar"><span>Print these pages or choose “Save as PDF” in the print dialog.</span><button className="button button-outline" disabled={!content.scrapbookPages.length} onClick={() => window.print()}><Printer size={14} /> Print / Save as PDF</button></div>
+          <div className="scrapbook-toolbar">
+            <span>Print pages individually, or make a cover-included photo book PDF.</span>
+            <div>
+              <button className="button button-outline" disabled={!content.scrapbookPages.length} onClick={() => window.print()}><Printer size={14} /> Print pages</button>
+              <button className="button button-primary" disabled={!content.scrapbookPages.length} onClick={printPhotoBook}><BookHeart size={14} /> Photo book / Save as PDF</button>
+            </div>
+          </div>
           {content.scrapbookPages.length ? <div className="scrapbook-grid">
             {content.scrapbookPages.map((page, index) => {
               const pageMedia = media.filter((item) => page.mediaIds.includes(item.id) && item.kind !== 'audio')
@@ -2490,7 +3128,18 @@ function App() {
             </article>
 
             <article className="ritual-card couple-quiz-card">
-              <div className="ritual-card-heading"><span className="ritual-icon"><Heart size={17} /></span><div><h3>Couple quiz</h3><p>Write your own questions, then take turns guessing.</p></div></div>
+              <div className="ritual-card-heading"><span className="ritual-icon"><Heart size={17} /></span><div><h3>Couple quiz</h3><p>Group questions into packs, take turns guessing, and keep your scores.</p></div></div>
+              <div className="quiz-pack-controls">
+                <label className="ritual-field">Question pack<select aria-label="Quiz question pack" value={activeQuizPack} onChange={(event) => {
+                  setActiveQuizPack(event.target.value)
+                  setActiveQuizId(null)
+                  setQuizScore({ correct: 0, answered: 0 })
+                }}>{content.quizPacks.map((pack) => <option value={pack} key={pack}>{pack}</option>)}</select></label>
+                <form className="quiz-pack-form" onSubmit={addQuizPack}>
+                  <input aria-label="New quiz pack name" value={quizPackDraft} maxLength={40} placeholder="New pack name…" onChange={(event) => setQuizPackDraft(event.target.value)} />
+                  <button className="button button-outline" type="submit" disabled={!quizPackDraft.trim()}><Plus size={13} /> Add pack</button>
+                </form>
+              </div>
               {activeQuizQuestion ? <div className="quiz-round">
                 <span className="ritual-subheading">Your question</span>
                 <p className="daily-question">{activeQuizQuestion.prompt}</p>
@@ -2500,17 +3149,24 @@ function App() {
                   <div className="form-actions"><button className="button button-primary" onClick={() => markQuizAnswer(true)}>I got it right</button><button className="button button-outline" onClick={() => markQuizAnswer(false)}>Not this time</button></div>
                 </>}
               </div> : <div className="quiz-start">
-                <p>{content.quizQuestions.length ? 'Ready for a random question?' : 'Add a few questions and answers before starting a round.'}</p>
-                <button className="button button-outline" disabled={!content.quizQuestions.some((question) => question.prompt.trim() && question.answer.trim())} onClick={startQuiz}><Shuffle size={14} /> Start a round</button>
+                <p>{activeQuizQuestions.length ? `Ready for a question from ${activeQuizPack}?` : 'Add a few questions and answers to this pack to begin.'}</p>
+                <button className="button button-outline" disabled={!activeQuizQuestions.some((question) => question.prompt.trim() && question.answer.trim())} onClick={startQuiz}><Shuffle size={14} /> Start a round</button>
                 {quizScore.answered > 0 && <span className="quiz-score">This round: {quizScore.correct} / {quizScore.answered} correct</span>}
+              </div>}
+              {quizHistoryForPack.length > 0 && <div className="quiz-history">
+                <div className="quiz-history-summary"><span>Saved score · {activeQuizPack}</span><strong>{quizHistoryForPack.filter((entry) => entry.correct).length} / {quizHistoryForPack.length} correct</strong></div>
+                {recentQuizHistory.map((entry) => <div className="quiz-history-entry" key={entry.id}>
+                  <span>{entry.prompt}</span><small>{new Date(`${entry.date}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</small>
+                  <strong className={entry.correct ? 'quiz-history-correct' : 'quiz-history-incorrect'}>{entry.correct ? 'Correct' : 'Not yet'}</strong>
+                </div>)}
               </div>}
               <form className="quiz-question-form" onSubmit={addQuizQuestion}>
                 <label className="ritual-field">Question<input value={quizDraft.prompt} maxLength={180} placeholder="What’s a memory we both love?" onChange={(event) => setQuizDraft((current) => ({ ...current, prompt: event.target.value }))} /></label>
                 <label className="ritual-field">Answer<input value={quizDraft.answer} maxLength={300} placeholder="Add the answer for the reveal" onChange={(event) => setQuizDraft((current) => ({ ...current, answer: event.target.value }))} /></label>
                 <button className="button button-outline" type="submit" disabled={!quizDraft.prompt.trim() || !quizDraft.answer.trim()}><Plus size={13} /> Add quiz question</button>
               </form>
-              {!!content.quizQuestions.length && <div className="quiz-question-list">
-                {content.quizQuestions.map((question) => <details className="quiz-question-editor" key={question.id}>
+              {!!activeQuizQuestions.length && <div className="quiz-question-list">
+                {activeQuizQuestions.map((question) => <details className="quiz-question-editor" key={question.id}>
                   <summary>{question.prompt || 'Untitled question'}</summary>
                   <label className="ritual-field">Edit question<input value={question.prompt} maxLength={180} onChange={(event) => setContent((current) => ({
                     ...current,
@@ -2695,6 +3351,28 @@ function App() {
           {voiceItems.length ? <div className="voice-list">{voiceItems.map((voice) => <div className="song-row" key={voice.id}><span className="song-cover"><AudioLines size={17} /></span><div className="song-details"><input aria-label="Voice memory title" value={voice.title} onChange={(event) => void updateMedia(voice.id, { title: event.target.value })} /><input aria-label="Voice memory description" value={voice.caption} placeholder="Add a description…" onChange={(event) => void updateMedia(voice.id, { caption: event.target.value })} /></div><button className="play-song" onClick={() => { if (musicId === voice.id) setMusicPlaying((playing) => !playing); else { setMusicId(voice.id); setMusicPlaying(true) } }} aria-label="Play voice memory">{musicId === voice.id && musicPlaying ? <Pause size={15} /> : <Play size={15} />}</button><button className="delete-button" onClick={() => void deleteMedia(voice.id)} aria-label="Delete voice memory"><Trash2 size={14} /></button></div>)}</div> : <div className="voice-empty"><AudioLines size={19} /><span>Your voice memories will find a home here.</span></div>}
         </section>
 
+        <section className="section cloud-sync-section">
+          <div className="cloud-sync-card">
+            <div className="cloud-sync-heading"><span className="kicker">YOUR ENCRYPTED SNAPSHOT, ON YOUR DEVICES</span><h2>A little <em>cloud sync.</em></h2><p>Sign in to store a password-encrypted backup and restore it on another device. This is a manual snapshot, not live merging.</p></div>
+            {cloudAuthenticated ? <div className="cloud-sync-controls">
+              <div className="cloud-account"><span>Signed in as <strong>{cloudUsername}</strong></span><button className="button button-outline" disabled={cloudBusy} onClick={() => void signOutOfCloud()}>Sign out</button></div>
+              <label className="cloud-password-label">Snapshot encryption password<input type="password" autoComplete="new-password" minLength={8} value={cloudEncryptionPassword} onChange={(event) => setCloudEncryptionPassword(event.target.value)} placeholder="At least 8 characters" /></label>
+              <div className="cloud-actions">
+                <button className="button button-primary" disabled={cloudBusy || backupBusy || !contentLoaded} onClick={() => void uploadCloudSnapshot()}><Upload size={14} /> Upload encrypted snapshot</button>
+                <button className="button button-outline" disabled={cloudBusy || backupBusy} onClick={() => void downloadCloudSnapshot()}><Download size={14} /> Download and restore</button>
+                <button className="button button-outline" disabled={cloudBusy} onClick={() => void refreshCloudSnapshot()}>Refresh status</button>
+              </div>
+              {cloudSnapshot?.exists && cloudSnapshot.updatedAt && <p className="cloud-snapshot-meta">Last uploaded {new Date(cloudSnapshot.updatedAt).toLocaleString()} · {Math.ceil(cloudSnapshot.size / (1024 * 1024))} MB</p>}
+            </div> : <form className="cloud-login-form" onSubmit={(event) => void signInToCloud(event)}>
+              <label>Sync username<input autoComplete="username" required maxLength={100} value={cloudLoginDraft.username} onChange={(event) => setCloudLoginDraft((current) => ({ ...current, username: event.target.value }))} /></label>
+              <label>Sync password<input type="password" autoComplete="current-password" required maxLength={1000} value={cloudLoginDraft.password} onChange={(event) => setCloudLoginDraft((current) => ({ ...current, password: event.target.value }))} /></label>
+              <button className="button button-primary" disabled={cloudBusy} type="submit">{cloudBusy ? 'Signing in…' : 'Sign in to sync'}</button>
+            </form>}
+            <p className="cloud-status" aria-live="polite">{cloudBusy && <span className="spinner" />} {cloudStatus}</p>
+            <p className="cloud-privacy"><LockKeyhole size={12} /> Your snapshot is encrypted in this browser before upload. The sync server never receives the encryption password or readable media. Restoring replaces this browser’s data; it does not merge changes. Keep a separate backup and remember your encryption password.</p>
+          </div>
+        </section>
+
         <section className="section backup-section">
           <div className="backup-card">
             <div><span className="kicker">KEEP YOUR MEMORIES SAFE</span><h2>A little <em>backup.</em></h2><p>Download a regular ZIP or a password-encrypted backup. Restore either format on this device.</p></div>
@@ -2733,7 +3411,7 @@ function App() {
         </select></label>
         {installPrompt && !appInstalled
           ? <button className="install-app-button" onClick={() => void promptInstallApp()}><Download size={13} /> Install app</button>
-          : !appInstalled && <span className="install-hint">{import.meta.env.PROD ? 'Use your browser menu to install for offline use' : 'Offline install is available in the production build'}</span>}
+          : !appInstalled && !nativeShell && <span className="install-hint">{import.meta.env.PROD ? 'Use your browser menu to install for offline use' : 'Offline install is available in the production build'}</span>}
         <span>Private to this browser · Your memories stay on this device</span>
       </footer>
 
