@@ -113,6 +113,7 @@ h1 em, h2 em, h3 em { color: var(--pink); font-weight: 400; }
 .edit-special { position: absolute; right: 18px; top: 17px; color: #aa9cb8; font-size: 18px; }
 .celebration-panel { max-width: 720px; margin: 15px auto 0; padding: 23px 26px; border: 1px solid var(--line); border-radius: 4px; background: rgba(18,17,19,.68); }
 .celebration-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #c99bb4; }
+.celebration-heading > div { min-width: 0; }
 .celebration-heading h3 { margin: 8px 0 0; color: #f0e5eb; font: 400 26px var(--serif); }
 .celebration-heading h3 em { color: var(--pink); }
 .celebration-heading .button { white-space: nowrap; }
@@ -601,6 +602,9 @@ h1 em, h2 em, h3 em { color: var(--pink); font-weight: 400; }
   .scrapbook-toolbar > div { display: grid; width: 100%; }
   .scrapbook-toolbar .button { width: 100%; }
   .celebration-panel { padding: 18px; }
+  .celebration-heading { align-items: flex-start; flex-direction: column; }
+  .celebration-heading .button { align-self: flex-start; }
+  .celebration-heading h3 { font-size: clamp(22px, 7vw, 26px); }
   .celebration-form { grid-template-columns: 1fr; }
   .celebration-form .button { grid-column: auto; }
   .surprise-card { padding: 21px; }

@@ -9,7 +9,7 @@ A romantic, mobile-friendly memory site for Anii. Keep photos, videos, notes, so
 </div>
 
 > [!IMPORTANT]
-> By default, memories stay in this browser and are not uploaded. Optional cloud sync uploads only a manually created, AES-GCM-encrypted backup; local browser data itself is **not encrypted** or protected by an account. Cloud sync must be configured separately.
+> By default, memories stay on this device and are not uploaded. Optional cloud sync uploads only AES-GCM-encrypted snapshots; local device data itself is **not encrypted** or protected by an account. Cloud sync must be configured separately and explicitly enabled.
 
 ## What you can do
 
@@ -77,7 +77,7 @@ Tauri development uses port 5174 so it can run alongside the website's Vite serv
 
 ### Native cloud sync
 
-Native builds need the HTTPS API URL embedded during the frontend build, for example in PowerShell:
+Cloud sync works only after its API is deployed and configured. Native builds need the HTTPS API URL embedded during the frontend build, for example in PowerShell:
 
 ```powershell
 $env:VITE_API_BASE_URL = 'https://your-api.example.com'
@@ -86,7 +86,7 @@ npm run mobile:sync
 
 Set `APP_ALLOWED_ORIGINS` on the API deployment to include the app origins listed in `.env.example`. `VITE_API_BASE_URL` is public configuration, not a secret. Without it, local memories still work but native cloud sync is unavailable.
 
-Each native app has its own local storage origin. Existing website/browser memories do not appear automatically in the installed app; export a backup in the browser and restore it from inside the app.
+Set the same public `VITE_API_BASE_URL` for the web build and every native build, and configure the API's private MongoDB and login credentials as described below. Each native app has its own local storage origin. Existing website/browser memories do not appear automatically in the installed app; export a backup in the browser and restore it from inside the app or select it as the first device for cloud sync.
 
 ## Movie maker
 
@@ -100,9 +100,9 @@ Choose and reorder photos or videos, set the length and style, and select automa
 
 ## Optional cloud sync
 
-Cloud sync is a **manual encrypted snapshot**, not continuous syncing or a merge. The browser builds and encrypts the backup before upload; the server stores only the encrypted file. The encryption password is never sent to the server. Restoring downloads the snapshot and uses the regular restore validation and confirmation flow, replacing the current browser's saved content and media.
+Cloud sync stores encrypted snapshots, not a live merge. The app encrypts the complete backup on-device before upload; the server stores only ciphertext and never receives the encryption password. You can upload/restore manually, or opt into automatic sync while the app is open. Automatic sync checks for changes every 15 seconds and uploads local edits at most once every four minutes. It replaces the whole snapshot; simultaneous edits on two devices pause automatic sync rather than overwrite either copy. Choose **Sync this phone automatically** on the phone with the data, then sign in on the other phone and choose **Get cloud data and sync**. Confirm the initial restore. Use the same encryption password on both devices; it remains in memory only and must be entered again after reopening the app.
 
-The backend uses one configured shared sync account (there is no user registration). Use a separate, strong sync login password and an encryption password of at least 8 characters. The same encryption password is required to restore the snapshot on another device. Uploading over an existing snapshot asks for confirmation; concurrent changes are rejected instead of silently overwritten. Keep an independent backup because cloud sync stores only the latest snapshot.
+The backend uses one configured shared sync account (there is no user registration). Use a separate, strong sync login password and an encryption password of at least 8 characters. The same encryption password is required on every device. Keep an independent backup because cloud sync stores only the latest snapshot.
 
 ### Configure cloud sync locally
 
@@ -123,11 +123,11 @@ The included `render.yaml` is a deployment blueprint. Create a MongoDB Atlas dat
 
 ## Privacy and limitations
 
-Content and media are stored in IndexedDB for the current browser origin. Anyone with access to the same browser profile and site origin may be able to access local data. Browser storage can be cleared. Cloud sync sends only the encrypted snapshot when you explicitly upload it, but the cloud account is shared and the service retains the latest snapshot. Protect the sync login and encryption password, and keep a separate backup.
+Content and media are stored in IndexedDB for this app installation. Anyone with access to the same device profile may be able to access local data. Browser storage can be cleared. Cloud sync sends encrypted snapshots only after you enable it; the cloud account is shared and the service retains the latest snapshot. Protect the sync login and encryption password, and keep a separate backup.
 
 The photo map feature scans image GPS metadata only after you start a scan. Coordinates are displayed locally; opening a map link sends the selected coordinates to OpenStreetMap. Collages, year recaps, and memory cards are rendered on-device. Date ideas, plans, quiz questions, daily answers, bucket-list items, and mood notes are stored locally with the rest of the site content. Capacitor mobile apps use native local notifications for scheduled reminders; browser reminders require permission and the app to be open. A shareable card is only sent to a destination if you explicitly select one in your device’s share sheet.
 
-The surprise message is hidden until revealed in the page UI, but it is **not password-protected**. Cloud sync does not provide per-user accounts, automatic background sync, cloud media browsing, or server-enforced time capsules. A client-only password check would not secure private content.
+The surprise message is hidden until revealed in the page UI, but it is **not password-protected**. Cloud sync does not provide per-user accounts, merging of simultaneous edits, background syncing while the app is closed, cloud media browsing, or server-enforced time capsules. A client-only password check would not secure private content.
 
 Video styles are color treatments rather than full motion-graphics presets. Transitions are limited to crossfade and cut, music fades use a fixed two-second ramp, and render cancellation is not implemented. The relationship date is configured as `START_DATE` in `src/App.tsx`; the special-date description is editable and starts without an assumed meaning.
 

@@ -170,6 +170,12 @@ type CloudSnapshot = {
   size: number
 }
 
+type AutomaticCloudSyncActions = {
+  getSnapshot: () => Promise<CloudSnapshot | null>
+  upload: (mode?: 'manual' | 'enable' | 'automatic', expectedRevision?: string | null) => Promise<boolean>
+  download: (mode?: 'manual' | 'enable' | 'automatic', expectedRevision?: string | null, expectedLocalFingerprint?: string | null) => Promise<boolean>
+}
+
 type CollagePhoto = {
   blob: Blob
   title: string
@@ -186,6 +192,7 @@ type SiteContent = {
   openWhen: OpenWhenCard[]
   scrapbookPages: ScrapbookPage[]
   celebrationDates: CelebrationDate[]
+  celebrationSeedVersion: number
   surpriseTitle: string
   surpriseMessage: string
   theme: ColorTheme
@@ -299,6 +306,7 @@ const siteContentSchema = z.object({
   openWhen: z.array(z.object({ id: z.string().min(1), title: z.string(), message: z.string() })),
   scrapbookPages: z.array(scrapbookPageSchema).default([]),
   celebrationDates: z.array(celebrationDateSchema).default([]),
+  celebrationSeedVersion: z.number().int().default(0),
   surpriseTitle: z.string().default('A little surprise for you'),
   surpriseMessage: z.string().default(''),
   theme: z.enum(['space', 'rose', 'lavender', 'ocean']).default('space'),
@@ -376,6 +384,8 @@ const DEFAULT_LETTER =
   'Dear Anii, ❤️\n\nI don\'t know how to put everything I feel into words, but I just want you to know that you are truly special to me.\n\nSome people come into our lives and make ordinary moments feel beautiful. You are one of those people. Your presence, your smile, and even the little things about you mean more to me than you might realize.\n\nI may not always express my feelings perfectly, but I hope you never doubt that you hold a special place in my heart. No matter where life takes us, I wish you endless happiness, beautiful memories, and all the love you deserve.\n\nThank you for being you. Some feelings are too precious to explain, and you are one of them.\n\nWith lots of love. ❤️'
 const PREVIOUS_DEFAULT_LETTER =
   'To my Anii😚💌,\n\nThis little space is for the moments, memories, and words we want to keep close. Add your own letter here whenever you are ready.\n\nAlways yours,\n😣✨'
+
+const CELEBRATION_SEED_VERSION = 1
 
 const initialContent: SiteContent = {
   timeline: [
@@ -463,7 +473,15 @@ const initialContent: SiteContent = {
     },
   ],
   scrapbookPages: [],
-  celebrationDates: [],
+  celebrationDates: [
+    { id: 'special-date-anii', title: 'Anii😚💌', date: '2026-07-31' },
+    { id: 'special-date-anniversary', title: 'Anniversary💌💋', date: '2026-08-16' },
+    { id: 'special-date-hug', title: '🫂', date: '2026-09-14' },
+    { id: 'special-date-kiss', title: '💋', date: '2026-09-14' },
+    { id: 'special-date-scooter', title: '🛵', date: '2026-09-19' },
+    { id: 'special-date-sparkles', title: '😣✨', date: '2026-11-05' },
+  ],
+  celebrationSeedVersion: CELEBRATION_SEED_VERSION,
   surpriseTitle: 'A little surprise for you',
   surpriseMessage: '',
   theme: 'space',
@@ -978,6 +996,7 @@ function App() {
   const [cloudSnapshot, setCloudSnapshot] = useState<CloudSnapshot | null>(null)
   const [cloudBusy, setCloudBusy] = useState(false)
   const [cloudStatus, setCloudStatus] = useState('')
+  const [automaticCloudSync, setAutomaticCloudSync] = useState(false)
   const [surpriseRevealed, setSurpriseRevealed] = useState(false)
   const [editingSurprise, setEditingSurprise] = useState(false)
   const uploadRef = useRef<HTMLInputElement>(null)
@@ -991,6 +1010,12 @@ function App() {
   const memoryCardURLRef = useRef<string | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const sentReminderKeysRef = useRef(new Set<string>())
+  const localStateFingerprintRef = useRef<string | null>(null)
+  const lastSyncedFingerprintRef = useRef<string | null>(null)
+  const lastSyncedRevisionRef = useRef<string | null>(null)
+  const automaticSyncLockRef = useRef(false)
+  const lastAutomaticUploadAtRef = useRef(0)
+  const automaticCloudSyncActionsRef = useRef<AutomaticCloudSyncActions | null>(null)
 
   const activeItem = media.find((item) => item.id === activeMedia)
   const galleryItems = media.filter((item) => item.kind !== 'audio')
@@ -1127,6 +1152,13 @@ function App() {
           }),
           ...savedOpenWhen.filter((card) => !initialContent.openWhen.some((defaultCard) => defaultCard.id === card.id)),
         ]
+        const savedCelebrationDates = savedContent.celebrationDates ?? []
+        const seededCelebrationDates = (savedContent.celebrationSeedVersion ?? 0) < CELEBRATION_SEED_VERSION
+          ? initialContent.celebrationDates.filter((date) => !savedCelebrationDates.some((savedDate) => (
+            savedDate.id === date.id
+            || (savedDate.date === date.date && savedDate.title.trim().toLocaleLowerCase() === date.title.trim().toLocaleLowerCase())
+          )))
+          : []
         setActiveQuizPack((current) => quizPacks.includes(current) ? current : quizPacks[0] ?? DEFAULT_QUIZ_PACK)
         setContent({
           ...initialContent,
@@ -1143,7 +1175,8 @@ function App() {
           })),
           openWhen,
           scrapbookPages: savedContent.scrapbookPages ?? [],
-          celebrationDates: savedContent.celebrationDates ?? [],
+          celebrationDates: [...savedCelebrationDates, ...seededCelebrationDates],
+          celebrationSeedVersion: CELEBRATION_SEED_VERSION,
           surpriseTitle: savedContent.surpriseTitle ?? initialContent.surpriseTitle,
           surpriseMessage: savedContent.surpriseMessage ?? '',
           theme: savedContent.theme ?? initialContent.theme,
@@ -1314,6 +1347,11 @@ function App() {
     })
   }, [content, contentLoaded])
 
+  useEffect(() => {
+    if (!contentLoaded) return
+    localStateFingerprintRef.current = JSON.stringify([content, media])
+  }, [content, contentLoaded, media])
+
   useEffect(() => () => {
     Object.values(objectURLsRef.current).forEach((url) => URL.revokeObjectURL(url))
     if (movieURLRef.current) URL.revokeObjectURL(movieURLRef.current)
@@ -1419,7 +1457,12 @@ function App() {
     }
   }
 
-  const restoreBackup = async (file: File, password?: string): Promise<boolean> => {
+  const restoreBackup = async (
+    file: File,
+    password?: string,
+    confirmReplace = true,
+    expectedLocalFingerprint?: string | null,
+  ): Promise<boolean> => {
     setBackupBusy(true)
     setBackupStatus('Checking backup file…')
     setErrorMessage('')
@@ -1474,8 +1517,12 @@ function App() {
         const blob = await zipEntry.async('blob')
         return { item, blob: blob.slice(0, blob.size, item.mime) }
       }))
-      if (!window.confirm(`Restore ${entries.length} media files and saved content? This replaces the data currently stored in this browser.`)) {
+      if (confirmReplace && !window.confirm(`Restore ${entries.length} media files and saved content? This replaces the data currently stored in this browser.`)) {
         setBackupStatus('Restore cancelled.')
+        return false
+      }
+      if (!confirmReplace && expectedLocalFingerprint !== undefined && localStateFingerprintRef.current !== expectedLocalFingerprint) {
+        setBackupStatus('Restore stopped because this device changed during sync. Your local edits were kept.')
         return false
       }
       const db = await dbPromise
@@ -1491,13 +1538,15 @@ function App() {
       entries.forEach(({ item, blob }) => {
         nextURLs[item.id] = URL.createObjectURL(blob)
       })
+      const restoredMedia = entries.map(({ item }) => item)
+      localStateFingerprintRef.current = JSON.stringify([manifest.content, restoredMedia])
       objectURLsRef.current = nextURLs
       setObjectURLs(nextURLs)
       setContent(manifest.content)
       setActiveQuizPack(manifest.content.quizPacks[0] ?? DEFAULT_QUIZ_PACK)
       setActiveQuizId(null)
       setQuizScore({ correct: 0, answered: 0 })
-      setMedia(entries.map(({ item }) => item))
+      setMedia(restoredMedia)
       setSelectedForMovie([])
       setSelectedForCollage([])
       setSelectedMemoryCardId('')
@@ -1546,6 +1595,7 @@ function App() {
       setCloudUsername('')
       setCloudSnapshot(null)
       setCloudEncryptionPassword('')
+      setAutomaticCloudSync(false)
       setCloudStatus('Your cloud session expired. Sign in again to continue.')
       return null
     }
@@ -1644,6 +1694,7 @@ function App() {
       setCloudUsername('')
       setCloudSnapshot(null)
       setCloudEncryptionPassword('')
+      setAutomaticCloudSync(false)
       setCloudStatus('Signed out of cloud sync.')
     } catch (error) {
       setCloudStatus(error instanceof Error ? error.message : 'Could not sign out of cloud sync.')
@@ -1652,21 +1703,28 @@ function App() {
     }
   }
 
-  const uploadCloudSnapshot = async () => {
+  const uploadCloudSnapshot = async (mode: 'manual' | 'enable' | 'automatic' = 'manual', expectedRevision?: string | null) => {
     if (cloudEncryptionPassword.length < 8) {
       setCloudStatus('Use an encryption password with at least 8 characters.')
-      return
+      return false
     }
     setCloudBusy(true)
     setCloudStatus('Checking the cloud snapshot…')
     try {
       const currentSnapshot = await getCloudSnapshot()
-      if (!currentSnapshot) return
-      if (currentSnapshot.exists && !window.confirm('Replace the existing cloud snapshot with this browser’s data? This is a one-way overwrite; download the current snapshot first if you need to keep it.')) {
+      if (!currentSnapshot) return false
+      if (mode === 'automatic' && currentSnapshot.revision !== expectedRevision) {
+        setAutomaticCloudSync(false)
+        setCloudEncryptionPassword('')
+        setCloudStatus('Cloud data changed on another device while this phone had edits. Automatic sync paused to protect both copies; review them and sync manually.')
+        return false
+      }
+      if (mode !== 'automatic' && currentSnapshot.exists && !window.confirm('Replace the existing cloud snapshot with this phone’s data? This replaces the cloud copy; download it first if you need to keep it.')) {
         setCloudStatus('Upload cancelled.')
-        return
+        return false
       }
       setCloudStatus('Preparing and encrypting this browser’s backup…')
+      const uploadFingerprint = localStateFingerprintRef.current
       const { blob } = await createBackupBlob(cloudEncryptionPassword)
       if (blob.size > 512 * 1024 * 1024) throw new Error('The encrypted backup must be smaller than 512 MB to upload.')
       const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' }
@@ -1690,45 +1748,179 @@ function App() {
       }).safeParse(body)
       if (!parsedUpload.success) throw new Error('Cloud sync returned invalid upload details.')
       setCloudSnapshot({ exists: true, ...parsedUpload.data })
-      setCloudStatus('Encrypted snapshot uploaded. Use the same encryption password to restore it on another device.')
+      lastSyncedRevisionRef.current = parsedUpload.data.revision
+      lastSyncedFingerprintRef.current = uploadFingerprint
+      lastAutomaticUploadAtRef.current = Date.now()
+      if (mode === 'enable') setAutomaticCloudSync(true)
+      setCloudStatus(mode === 'automatic'
+        ? 'Changes encrypted and synced to your other devices.'
+        : mode === 'enable'
+          ? 'Automatic sync is on for this session. Keep the same encryption password available on each device.'
+          : 'Encrypted snapshot uploaded. Use the same encryption password to restore it on another device.')
+      return true
     } catch (error) {
       setCloudStatus(error instanceof Error ? error.message : 'Could not upload the encrypted snapshot.')
+      if (mode === 'automatic') {
+        setAutomaticCloudSync(false)
+        setCloudEncryptionPassword('')
+      }
+      return false
     } finally {
-      setCloudEncryptionPassword('')
+      if (mode === 'manual') setCloudEncryptionPassword('')
       setCloudBusy(false)
     }
   }
 
-  const downloadCloudSnapshot = async () => {
+  const downloadCloudSnapshot = async (
+    mode: 'manual' | 'enable' | 'automatic' = 'manual',
+    expectedRevision?: string | null,
+    expectedLocalFingerprint?: string | null,
+  ) => {
     if (cloudEncryptionPassword.length < 8) {
       setCloudStatus('Enter the encryption password for this snapshot (at least 8 characters).')
-      return
+      return false
     }
     setCloudBusy(true)
     setCloudStatus('Checking the cloud snapshot…')
     try {
       const snapshot = await getCloudSnapshot()
-      if (!snapshot) return
+      if (!snapshot) return false
+      if (mode === 'automatic' && snapshot.revision !== expectedRevision) {
+        setAutomaticCloudSync(false)
+        setCloudEncryptionPassword('')
+        setCloudStatus('Cloud data changed again while downloading. Automatic sync paused; refresh and review the latest copy.')
+        return false
+      }
       if (!snapshot.exists) {
         setCloudStatus('There is no cloud snapshot to download yet.')
-        return
+        return false
       }
       setCloudStatus('Downloading encrypted snapshot…')
       const response = await fetch(syncApiUrl('/api/sync/download'), { credentials: 'include' })
       if (!response.ok) await readCloudResponse(response)
       const encryptedBackup = await response.blob()
+      const latestSnapshot = await getCloudSnapshot()
+      if (!latestSnapshot || latestSnapshot.revision !== snapshot.revision) {
+        setAutomaticCloudSync(false)
+        setCloudEncryptionPassword('')
+        setCloudStatus('Cloud data changed during download. Nothing was restored; refresh and try again.')
+        return false
+      }
+      if (mode === 'automatic' && localStateFingerprintRef.current !== expectedLocalFingerprint) {
+        setAutomaticCloudSync(false)
+        setCloudEncryptionPassword('')
+        setCloudStatus('This phone changed during download. Automatic sync paused and your local edits were kept.')
+        return false
+      }
       const restored = await restoreBackup(
         new File([encryptedBackup], 'cloud-snapshot.olu-backup', { type: 'application/octet-stream' }),
         cloudEncryptionPassword,
+        mode !== 'automatic',
+        expectedLocalFingerprint,
       )
-      setCloudStatus(restored ? 'Cloud snapshot restored to this browser.' : 'Cloud snapshot was not restored.')
+      if (restored) {
+        lastSyncedRevisionRef.current = snapshot.revision
+        lastSyncedFingerprintRef.current = localStateFingerprintRef.current
+        if (mode === 'enable') setAutomaticCloudSync(true)
+        setCloudStatus(mode === 'automatic'
+          ? 'New encrypted cloud changes were received.'
+          : mode === 'enable'
+            ? 'Cloud data restored. Automatic sync is on for this session.'
+            : 'Cloud snapshot restored to this browser.')
+      } else {
+        if (mode === 'automatic') {
+          setAutomaticCloudSync(false)
+          setCloudEncryptionPassword('')
+        }
+        setCloudStatus('Cloud snapshot was not restored.')
+      }
+      return restored
     } catch (error) {
       setCloudStatus(error instanceof Error ? error.message : 'Could not download the cloud snapshot.')
+      if (mode === 'automatic') {
+        setAutomaticCloudSync(false)
+        setCloudEncryptionPassword('')
+      }
+      return false
     } finally {
-      setCloudEncryptionPassword('')
+      if (mode === 'manual') setCloudEncryptionPassword('')
       setCloudBusy(false)
     }
   }
+
+  const pauseAutomaticCloudSync = () => {
+    setAutomaticCloudSync(false)
+    setCloudEncryptionPassword('')
+    setCloudStatus('Automatic sync paused for this session.')
+  }
+
+  useEffect(() => {
+    automaticCloudSyncActionsRef.current = {
+      getSnapshot: getCloudSnapshot,
+      upload: uploadCloudSnapshot,
+      download: downloadCloudSnapshot,
+    }
+  })
+
+  useEffect(() => {
+    if (!automaticCloudSync || !cloudAuthenticated || !contentLoaded || cloudEncryptionPassword.length < 8) return
+    let active = true
+    const synchronizeAutomatically = async () => {
+      if (!active || automaticSyncLockRef.current || document.visibilityState !== 'visible') return
+      automaticSyncLockRef.current = true
+      try {
+        const actions = automaticCloudSyncActionsRef.current
+        if (!actions) return
+        const snapshot = await actions.getSnapshot()
+        if (!active || !snapshot) return
+        if (!snapshot.exists || !snapshot.revision) {
+          setAutomaticCloudSync(false)
+          setCloudEncryptionPassword('')
+          setCloudStatus('The cloud snapshot is missing. Automatic sync paused; upload a device copy to restart it.')
+          return
+        }
+        const localFingerprint = localStateFingerprintRef.current
+        const localHasChanges = localFingerprint !== lastSyncedFingerprintRef.current
+        if (snapshot.revision !== lastSyncedRevisionRef.current) {
+          if (localHasChanges) {
+            setAutomaticCloudSync(false)
+            setCloudEncryptionPassword('')
+            setCloudStatus('Both this phone and another device have unsynced changes. Automatic sync paused to avoid overwriting either copy.')
+            return
+          }
+          await actions.download('automatic', snapshot.revision, localFingerprint)
+          return
+        }
+        if (!localHasChanges) return
+        const minimumUploadInterval = 4 * 60 * 1000
+        const waitRemaining = minimumUploadInterval - (Date.now() - lastAutomaticUploadAtRef.current)
+        if (waitRemaining > 0) return
+        await actions.upload('automatic', snapshot.revision)
+      } catch (error) {
+        if (active) {
+          setAutomaticCloudSync(false)
+          setCloudEncryptionPassword('')
+          setCloudStatus(error instanceof Error
+            ? `Automatic sync paused: ${error.message}`
+            : 'Automatic sync paused because the latest changes could not be checked.')
+        }
+      } finally {
+        automaticSyncLockRef.current = false
+      }
+    }
+    const initialCheck = window.setTimeout(() => void synchronizeAutomatically(), 5000)
+    const interval = window.setInterval(() => void synchronizeAutomatically(), 15000)
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void synchronizeAutomatically()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      active = false
+      window.clearTimeout(initialCheck)
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [automaticCloudSync, cloudAuthenticated, cloudEncryptionPassword, contentLoaded])
 
   const handleBackupFile = async (file: File) => {
     const header = new TextDecoder().decode(new Uint8Array(await file.slice(0, ENCRYPTED_BACKUP_MAGIC.length).arrayBuffer()))
@@ -2821,7 +3013,7 @@ function App() {
               <input aria-label="Anniversary date" type="date" value={celebrationDraft.date} onChange={(event) => setCelebrationDraft((current) => ({ ...current, date: event.target.value }))} required />
               <button className="button button-outline" type="submit" disabled={!celebrationDraft.title.trim() || !celebrationDraft.date}><Plus size={14} /> Add date</button>
             </form>
-            <p className="celebration-note">Anniversary and date-plan notifications appear on their day while this app is open. Dates stay saved in this browser.</p>
+            <p className="celebration-note">Mobile apps can notify you while closed; browser reminders appear while the app is open. Dates stay on this device unless you sync or restore a backup.</p>
           </div>
         </section>
 
@@ -3353,13 +3545,20 @@ function App() {
 
         <section className="section cloud-sync-section">
           <div className="cloud-sync-card">
-            <div className="cloud-sync-heading"><span className="kicker">YOUR ENCRYPTED SNAPSHOT, ON YOUR DEVICES</span><h2>A little <em>cloud sync.</em></h2><p>Sign in to store a password-encrypted backup and restore it on another device. This is a manual snapshot, not live merging.</p></div>
+            <div className="cloud-sync-heading"><span className="kicker">YOUR ENCRYPTED SNAPSHOT, ON YOUR DEVICES</span><h2>A little <em>cloud sync.</em></h2><p>Sign in on both phones and use the same encryption password. Automatic sync sends encrypted snapshots while the app is open; it does not merge simultaneous edits.</p></div>
             {cloudAuthenticated ? <div className="cloud-sync-controls">
               <div className="cloud-account"><span>Signed in as <strong>{cloudUsername}</strong></span><button className="button button-outline" disabled={cloudBusy} onClick={() => void signOutOfCloud()}>Sign out</button></div>
-              <label className="cloud-password-label">Snapshot encryption password<input type="password" autoComplete="new-password" minLength={8} value={cloudEncryptionPassword} onChange={(event) => setCloudEncryptionPassword(event.target.value)} placeholder="At least 8 characters" /></label>
+              <label className="cloud-password-label">Snapshot encryption password<input type="password" autoComplete="new-password" minLength={8} value={cloudEncryptionPassword} disabled={cloudBusy || automaticCloudSync} onChange={(event) => setCloudEncryptionPassword(event.target.value)} placeholder="Use the same password on both phones" /></label>
               <div className="cloud-actions">
-                <button className="button button-primary" disabled={cloudBusy || backupBusy || !contentLoaded} onClick={() => void uploadCloudSnapshot()}><Upload size={14} /> Upload encrypted snapshot</button>
-                <button className="button button-outline" disabled={cloudBusy || backupBusy} onClick={() => void downloadCloudSnapshot()}><Download size={14} /> Download and restore</button>
+                {!automaticCloudSync ? <>
+                  <button className="button button-primary" disabled={cloudBusy || backupBusy || !contentLoaded || cloudEncryptionPassword.length < 8} onClick={() => void uploadCloudSnapshot('enable')}><Upload size={14} /> Sync this phone automatically</button>
+                  <button className="button button-outline" disabled={cloudBusy || backupBusy || cloudEncryptionPassword.length < 8} onClick={() => void downloadCloudSnapshot('enable')}><Download size={14} /> Get cloud data and sync</button>
+                  <button className="button button-outline" disabled={cloudBusy || backupBusy || !contentLoaded || cloudEncryptionPassword.length < 8} onClick={() => void uploadCloudSnapshot()}><Upload size={14} /> Upload once</button>
+                  <button className="button button-outline" disabled={cloudBusy || backupBusy || cloudEncryptionPassword.length < 8} onClick={() => void downloadCloudSnapshot()}><Download size={14} /> Restore once</button>
+                </> : <>
+                  <button className="button button-primary" disabled>Automatic sync on for this session</button>
+                  <button className="button button-outline" disabled={cloudBusy} onClick={pauseAutomaticCloudSync}>Pause automatic sync</button>
+                </>}
                 <button className="button button-outline" disabled={cloudBusy} onClick={() => void refreshCloudSnapshot()}>Refresh status</button>
               </div>
               {cloudSnapshot?.exists && cloudSnapshot.updatedAt && <p className="cloud-snapshot-meta">Last uploaded {new Date(cloudSnapshot.updatedAt).toLocaleString()} · {Math.ceil(cloudSnapshot.size / (1024 * 1024))} MB</p>}
@@ -3369,7 +3568,7 @@ function App() {
               <button className="button button-primary" disabled={cloudBusy} type="submit">{cloudBusy ? 'Signing in…' : 'Sign in to sync'}</button>
             </form>}
             <p className="cloud-status" aria-live="polite">{cloudBusy && <span className="spinner" />} {cloudStatus}</p>
-            <p className="cloud-privacy"><LockKeyhole size={12} /> Your snapshot is encrypted in this browser before upload. The sync server never receives the encryption password or readable media. Restoring replaces this browser’s data; it does not merge changes. Keep a separate backup and remember your encryption password.</p>
+            <p className="cloud-privacy"><LockKeyhole size={12} /> Your snapshot is encrypted on this device before upload; the server cannot read it. On the first phone choose “Sync this phone automatically”; on the other choose “Get cloud data and sync.” Automatic sync checks every 15 seconds and uploads edits at most once every 4 minutes while the app is open. It replaces a whole snapshot, does not merge; simultaneous edits pause sync to protect both copies. The encryption password is kept only in app memory and must be entered again after reopening.</p>
           </div>
         </section>
 
