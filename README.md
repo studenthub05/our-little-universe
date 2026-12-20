@@ -119,7 +119,7 @@ The Vite development server proxies `/api` requests to the local API. If you hav
 
 ### Deploy with Render
 
-The included `render.yaml` is a deployment blueprint. Create a MongoDB Atlas database, deploy the blueprint in Render, and enter the required values as private Render environment variables. Configure Atlas network access to allow the Render service's outbound IP addresses; do not expose the database to unrestricted network access. Serve the app over HTTPS and keep the database URI, sync login, and session secret out of source control.
+The included `render.yaml` is a deployment blueprint. Create a MongoDB Atlas database, deploy the blueprint in Render, and enter the required values as private Render environment variables. Its build command explicitly includes devDependencies because `NODE_ENV=production` otherwise makes npm omit the Vite and TypeScript tools needed to build. Configure Atlas network access to allow the Render service's outbound IP addresses; do not expose the database to unrestricted network access. Serve the app over HTTPS and keep the database URI, sync login, and session secret out of source control.
 
 ## Privacy and limitations
 
